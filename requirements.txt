@@ -1,0 +1,9 @@
+# piper_claude_setup (laptop x86_64 or Jetson aarch64). Python >= 3.10 (anthropic 2.x needs it: JetPack 6 yes, JetPack 5 no)
+numpy>=1.21
+opencv-python-headless>=4.8
+python-can>=4.2
+tqdm
+# version used by the tests (test_claude.py t_sdk_mock sends the real request through it)
+anthropic==2.16.0
+# Piper X SDK pinned to the commit tested with sdk_check.py (same pin as dream_sample)
+pyAgxArm @ git+https://github.com/agilexrobotics/pyAgxArm.git@d90e234ba8e408cfa964b38aa9120b3131fc9f85
