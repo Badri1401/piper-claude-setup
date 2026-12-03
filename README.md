@@ -1,4 +1,4 @@
-# piper_claude_setup: Claude Opus 5.5 drives a bimanual Piper X
+# claude_piper: Claude Opus 5.5 drives a bimanual Piper X
 
 Claude (`claude-opus-5-5`, effort `high`, the defaults) controls two AgileX Piper X arms, one command per turn.
 Each turn it sees three pictures (external camera, left wrist, right wrist) plus `obs.json`
@@ -27,8 +27,8 @@ positions `obs.json` gives exactly) as rulers. Ported from the FR3 agent loop (c
 
 ## Install (laptop or Jetson with JetPack 6; Python ≥ 3.10)
 ```bash
-git clone https://github.com/Badri1401/piper-claude-setup.git piper_claude_setup
-bash piper_claude_setup/jetson/setup.sh      # venv + deps + offline tests + virtual-CAN SDK check
+git clone https://github.com/Badri1401/piper-claude-setup.git claude_piper
+cd claude_piper && bash jetson/setup.sh   # venv + deps + offline tests + virtual-CAN SDK check
 ```
 API key: `~/.config/kosha/anthropic.json` = `{"api_key": "sk-ant-..."}`, then `chmod 600` it (or set `KB_ANTHROPIC_JSON`).
 

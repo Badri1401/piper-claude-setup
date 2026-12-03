@@ -1,4 +1,4 @@
-# piper_claude_setup (laptop x86_64 or Jetson aarch64). Python >= 3.10 (anthropic 2.x needs it: JetPack 6 yes, JetPack 5 no)
+# claude_piper (laptop x86_64 or Jetson aarch64). Python >= 3.10 (anthropic 2.x needs it: JetPack 6 yes, JetPack 5 no)
 numpy>=1.21
 opencv-python-headless>=4.8
 python-can>=4.2

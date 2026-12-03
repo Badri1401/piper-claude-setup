@@ -1,6 +1,6 @@
 #!/bin/bash
 # jetson/setup.sh: user-level install (no sudo) on the laptop or a Jetson (JetPack 6, Python >= 3.10). Run from anywhere:
-#   bash piper_claude_setup/jetson/setup.sh
+#   bash claude_piper/jetson/setup.sh
 # Creates .venv with the system python3, installs requirements.txt, copies AgileX's CAN scripts to jetson/can_scripts/,
 # then runs the offline tests (test_claude.py) and the virtual-CAN SDK check (sdk_check.py). Moves nothing.
 set -euo pipefail

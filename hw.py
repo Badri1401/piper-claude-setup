@@ -146,7 +146,7 @@ class FakeArm:
         self._pose, self._w = np.array(pose, float), float(width)
         self.sent += 1
 
-    # used by bimanual.py (piper_claude_setup)
+    # used by bimanual.py (claude_piper)
     fake_object_m = None    # tests: width of an object between the jaws (closing stops there)
     fault = 0               # tests: arm_status code reported after the next move_pose
 
@@ -211,7 +211,7 @@ class PiperX:
         if width is not None:
             self.g.move_gripper_m(float(width), float(force))
 
-    # used by bimanual.py (piper_claude_setup)
+    # used by bimanual.py (claude_piper)
     def move_pose(self, pose):
         self.r.move_p([float(v) for v in pose])
 
