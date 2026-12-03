@@ -6,7 +6,7 @@ Nothing before **E1** moves an arm. You run every `sudo` and hardware command.
 ## A. Software (laptop)
 - [x] A1 `.venv/bin/python test_claude.py` → `11/11 test groups passed` (2026-12-03)
 - [x] A2 `.venv/bin/python sdk_check.py` → `4/4 SDK checks passed` (2026-12-03)
-- [ ] A3 Fresh clone + `bash jetson/setup.sh` passes (proves the repo is self-contained)
+- [x] A3 Fresh clone + `bash jetson/setup.sh` → 11/11, 4/4, pose_check PASS in 10 s (2026-12-03, laptop x86_64, Python 3.10)
 - [ ] A4 Make the repo private (your call): `gh repo edit Badri1401/piper-claude-setup --visibility private --accept-visibility-change-consequences`
 
 ## B. Claude API (no arms)

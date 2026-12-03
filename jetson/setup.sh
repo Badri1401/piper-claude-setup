@@ -29,4 +29,4 @@ step "Piper X SDK on virtual CAN"
 .venv/bin/python sdk_check.py
 step "pose_check on fake arms"
 .venv/bin/python pose_check.py --fake >/dev/null && echo "PASS  pose_check.py --fake"
-step "setup done: both checks above must say passed"
+step "setup done: every check above must say passed"
