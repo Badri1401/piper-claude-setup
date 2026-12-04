@@ -1,0 +1,181 @@
+{
+ "_readme": "ONE calibration file for the bimanual Piper X rig, read by every controller (Claude: claude_piper, DreamZero: dream_sample, pi0.5: later). Hardware only: nothing here depends on the software. Do NOT fill it by hand: the tools in CALIBRATION_RUNBOOK.md fill every FILL_ME into ~/piper_rig_data/calibration.json (backups kept). Then: python piper_rig/rig_calib.py check. Pattern copied from VLA Eval/fr3-hand-eye-calibration (rigs/<rig>/calibration_input + converted calibration file, T_a_b convention, a _source note next to every number, gates with thresholds). Never fill a gap with another rig's numbers or with numbers read off photos.",
+ "schema": "piper_rig_calib/1",
+ "rig": {
+  "name": "piper_bimanual",
+  "host": "FILL_ME (hostname of the Jetson wired to the arms)",
+  "recorded": "FILL_ME (ISO date of the measurements)",
+  "status": "DRAFT"
+ },
+ "conventions": {
+  "T_a_b": "4x4 that maps a point in frame b into frame a: p_a = T_a_b @ p_b (the pose of b in a). Same as fr3 HAND_EYE_CALIBRATION/hec_common.py:7-9.",
+  "units": "metres; radians inside matrices; degrees only in keys ending _deg",
+  "world": "origin on the table top midway between the two arm bases, +x forward (away from the bases, into the workspace), +y left (seen from behind the arms), +z up (claude_piper/rig.py:3-4).",
+  "base": "the frame pyAgxArm get_flange_pose() reports in: [x, y, z, roll, pitch, yaw], m and rad, R = Rz(yaw) Ry(pitch) Rx(roll) (claude_piper/HANDOVER.md, checked in pyAgxArm source d90e234).",
+  "flange": "the frame whose pose get_flange_pose() returns.",
+  "camera": "optical frame of the eye that is used (x right, y down, z out of the lens), as in OpenCV."
+ },
+ "table": {
+  "z_m": 0.0,
+  "_source": "0 by definition of the world frame (origin on the table top)."
+ },
+ "arms": {
+  "left": {
+   "model": "PIPER_X",
+   "can": "can_left",
+   "usb_port": "FILL_ME (arm_probe.py)",
+   "firmware": "FILL_ME (arm_probe.py)",
+   "base_xyz_m": "FILL_ME (solve.py world)",
+   "base_yaw_deg": "FILL_ME (solve.py world)",
+   "_base": "FILL_ME (solve.py world writes how it was measured)",
+   "gripper": {
+    "model": "AgileX gripper, 100 mm version (wrist_mount/WRIST_MOUNT_DESIGN.md section 2)",
+    "open_max_m": 0.07,
+    "_open_max_m": "0.07 = claude_piper rig.example.json and dream_sample retarget.py gripper_max_m; NOT measured on this gripper. FILL_ME: read get_gripper_status() fully open.",
+    "tcp_m": "FILL_ME (solve.py pivot)",
+    "_tcp_m": "CAD of the 100 mm gripper: fingertips 142.5 mm ahead of the J6 flange face (wrist_mount/WRIST_MOUNT_DESIGN.md section 2). Whether pyAgxArm's flange origin is that face is unknown: measure with claude_piper pose_check.py (its TODO C4).",
+    "approach_axis": "FILL_ME (solve.py pivot)",
+    "jaw_axis": "FILL_ME (solve.py pivot)"
+   },
+   "box_world_m": "FILL_ME (solve.py world proposes one; you check it)",
+   "base_tilt_deg": null
+  },
+  "right": {
+   "model": "PIPER_X",
+   "can": "can_right",
+   "usb_port": "FILL_ME (arm_probe.py)",
+   "firmware": "FILL_ME (arm_probe.py)",
+   "base_xyz_m": "FILL_ME (solve.py world)",
+   "base_yaw_deg": "FILL_ME (solve.py world)",
+   "_base": "FILL_ME (solve.py world writes how it was measured)",
+   "gripper": {
+    "model": "AgileX gripper, 100 mm version",
+    "open_max_m": 0.07,
+    "_open_max_m": "see left",
+    "tcp_m": "FILL_ME (solve.py pivot)",
+    "approach_axis": "FILL_ME (solve.py pivot)",
+    "jaw_axis": "FILL_ME (solve.py pivot)"
+   },
+   "box_world_m": "FILL_ME (solve.py world proposes one; you check it)",
+   "base_tilt_deg": null
+  }
+ },
+ "cameras": {
+  "external": {
+   "model": "OpenRobot ORB stereo (UVC)",
+   "mount": "fixed: riser on the mast, about 54 deg down-tilt (global_cam/RISER_MOUNT.md)",
+   "device": "FILL_ME (cam_probe.py --assign)",
+   "usb_port": "FILL_ME (cam_probe.py --assign)",
+   "stream": {
+    "width": 3840,
+    "height": 1200,
+    "layout": "side_by_side",
+    "eye": "left",
+    "_source": "2 x 1920x1200 side by side over USB (wrist_mount/WRIST_MOUNT_DESIGN.md section 2). Which mode the driver gives when hw.LiveCams asks for 640x480 is UNTESTED."
+   },
+   "intrinsics": {
+    "size": [
+     1920,
+     1200
+    ],
+    "K": null,
+    "D": null,
+    "model": "plumb_bob",
+    "_source": "null = not calibrated on this rig. A session calib.json of an ORB had fx about 645 px (wrist_mount/fov_study.py:8), but that is another camera unit."
+   },
+   "extrinsics": {
+    "T_world_camera": null,
+    "method": null,
+    "error_mm": null,
+    "_note": "null until a ChArUco solve (fr3 HAND_EYE_CALIBRATION pattern). The Claude and DreamZero loops do not need it; anything that turns pixels into 3-D points does."
+   }
+  },
+  "left_wrist": {
+   "model": "OpenRobot ORB stereo (UVC)",
+   "mount": "left arm, wrist_mount/piper_mount_v4 on the gripper camera tab",
+   "device": "FILL_ME (cam_probe.py --assign)",
+   "usb_port": "FILL_ME (cam_probe.py --assign)",
+   "stream": {
+    "width": 3840,
+    "height": 1200,
+    "layout": "side_by_side",
+    "eye": "left"
+   },
+   "intrinsics": {
+    "size": [
+     1920,
+     1200
+    ],
+    "K": null,
+    "D": null,
+    "model": "plumb_bob"
+   },
+   "extrinsics": {
+    "T_flange_camera": null,
+    "method": null,
+    "error_mm": null,
+    "_note": "null until hand-eye calibrated. AgileX's URDF wrist camera pose (piper_description_v100_camera.urdf:350-362) is for THEIR mount, not ours: do not use it."
+   }
+  },
+  "right_wrist": {
+   "model": "OpenRobot ORB stereo (UVC)",
+   "mount": "right arm, wrist_mount/piper_mount_v4 on the gripper camera tab",
+   "device": "FILL_ME (cam_probe.py --assign)",
+   "usb_port": "FILL_ME (cam_probe.py --assign)",
+   "stream": {
+    "width": 3840,
+    "height": 1200,
+    "layout": "side_by_side",
+    "eye": "left"
+   },
+   "intrinsics": {
+    "size": [
+     1920,
+     1200
+    ],
+    "K": null,
+    "D": null,
+    "model": "plumb_bob"
+   },
+   "extrinsics": {
+    "T_flange_camera": null,
+    "method": null,
+    "error_mm": null
+   }
+  }
+ },
+ "safety": {
+  "reach_m": 0.55,
+  "keep_apart_m": 0.15,
+  "pinch_min_above_table_m": 0.005,
+  "flange_min_above_table_m": 0.05,
+  "speed_percent_max": 20,
+  "_source": "Values from claude_piper rig.example.json / rig.py DEFAULTS (2026-12-03). They are limits for the HARDWARE, so every controller obeys them; a controller may be stricter, never looser. Change only with the user's OK."
+ },
+ "gates": {
+  "_readme": "axes/estop: you check by hand, then rig_calib.py gate. pinch_touch_<arm>: written by solve.py pivot (fingertip touch vs camera-predicted corner; 10 mm limit is a PROPOSAL, fr3 used 5.5 mm).",
+  "axes": {
+   "passed": null,
+   "evidence": null,
+   "_how": "claude_piper pose_check.py --watch: move each gripper +x/+y/+z in the world, the printed pinch point must move the same way"
+  },
+  "estop": {
+   "passed": null,
+   "evidence": null,
+   "_how": "press the e-stop with the arm enabled and holding; it must stop/hold safely"
+  },
+  "pinch_touch_left": {
+   "threshold_mm": 10,
+   "max_error_mm": null,
+   "passed": null,
+   "evidence": null
+  },
+  "pinch_touch_right": {
+   "threshold_mm": 10,
+   "max_error_mm": null,
+   "passed": null,
+   "evidence": null
+  }
+ },
+ "board": "piper_rig/board.json (ChArUco 9x12, 30/22 mm, DICT_5X5_100, legacy=False); measured sizes are kept there"
+}

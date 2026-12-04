@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Solve the captured data and write the results into the calibration file (old file kept in backups/).
+
+  python piper_rig/solve.py intrinsics --cam left_wrist --session s1
+  python piper_rig/solve.py handeye    --arm left --session s1        # needs that wrist camera's intrinsics
+  python piper_rig/solve.py world      --session s1                   # needs handeye of BOTH arms, same board placement
+  python piper_rig/solve.py pivot      --arm left --session s1        # needs handeye of that arm (pinch-touch gate)
+
+Each prints its numbers against the limits (PASS/FAIL). Limits marked (proposed) are this tool's suggestion, not agreed.
+"""
+import argparse
+import json
+import sys
+
+import numpy as np
+
+import calib_core as cc
+import calib_math as cm
+
+LIM = {"intr_rms_px": 1.0, "intr_views": 12, "he_n": 10, "he_rot_deg": 30.0, "he_spread_mm": 5.0, "he_loo_mm": 5.0,
+       "ext_spread_mm": 3.0, "base_tilt_deg": 2.0, "pivot_n": 5, "pivot_rot_deg": 20.0, "pivot_rms_mm": 2.0,
+       "tcp_offaxis_mm": 5.0, "touch_mm": 10.0}
+
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument("what", choices=["intrinsics", "handeye", "world", "pivot"])
+ap.add_argument("--session", required=True)
+ap.add_argument("--cam", choices=cc.CAMS)
+ap.add_argument("--arm", choices=cc.ARMS)
+ap.add_argument("--exclude", type=int, nargs="*", default=[], help="capture numbers to leave out")
+a = ap.parse_args()
+
+cal = cc.load_calib()
+bcfg = cc.load_board_cfg()
+board = cc.make_board(bcfg)
+sdir = cc.DATA / "sessions" / a.session
+fails = []
+
+
+def row(name, val, lim, ok, fmt="{:.2f}"):
+    st = "PASS" if ok else "FAIL"
+    if not ok:
+        fails.append(name)
+    print(f"{st:4}  {name:34} {fmt.format(val) if val is not None else '-':>10}   limit {lim}")
+
+
+def load(tag):
+    p = sdir / f"{tag}.jsonl"
+    if not p.exists():
+        sys.exit(f"{p} missing: capture first")
+    return [r for r in (json.loads(l) for l in p.read_text().splitlines()) if r["i"] not in a.exclude]
+
+
+def M(T):
+    return np.asarray(T, float).round(9).tolist()
+
+
+boards = cal.setdefault("board_placements", {}).setdefault(a.session, {})
+
+if a.what == "intrinsics":
+    if not a.cam:
+        ap.error("--cam")
+    rows = load(f"intrinsics_{a.cam}")
+    views = [{"ids": np.array(r[a.cam]["ids"]), "px": np.array(r[a.cam]["px"])} for r in rows]
+    size = rows[0][a.cam]["size"]
+    res = cm.intrinsics(views, board, size)
+    row("views", res["n_views"], f">= {LIM['intr_views']}", res["n_views"] >= LIM["intr_views"], "{:d}")
+    row("reprojection rms px (proposed)", res["rms_px"], f"<= {LIM['intr_rms_px']}", res["rms_px"] <= LIM["intr_rms_px"])
+    worst = int(np.argmax(res["per_view_px"]))
+    print(f"      worst view #{rows[worst]['i']}: {res['per_view_px'][worst]:.2f} px (leave it out with --exclude)")
+    K = np.array(res["K"])
+    print(f"      fx {K[0, 0]:.1f} fy {K[1, 1]:.1f} cx {K[0, 2]:.1f} cy {K[1, 2]:.1f}  D {np.round(res['D'], 4).tolist()}")
+    if size != cal["cameras"][a.cam]["intrinsics"]["size"]:
+        fails.append("size")
+        print(f"FAIL  image size {size} != calibration file {cal['cameras'][a.cam]['intrinsics']['size']}")
+    if not fails:
+        cal["cameras"][a.cam]["intrinsics"].update(K=res["K"], D=res["D"], size=size, rms_px=res["rms_px"],
+                                                   n_views=res["n_views"], _source=f"solve.py intrinsics, session {a.session}, {cc.now()}")
+        cc.save_calib(cal, what=f"intrinsics {a.cam} ({a.session})")
+
+elif a.what == "handeye":
+    if not a.arm:
+        ap.error("--arm")
+    cam = f"{a.arm}_wrist"
+    K, D = cc.KD(cal, cam)
+    rows = load(f"handeye_{a.arm}")
+    A, B = [], []
+    for r in rows:
+        T, rms = cc.solve_pnp(cc.board_corners(board)[r[cam]["ids"]], np.array(r[cam]["px"]), K, D)
+        A.append(cc.T_pose(r["pose"]))
+        B.append(T)
+    res = cm.hand_eye(A, B)
+    row("captures", res["n"], f">= {LIM['he_n']}", res["n"] >= LIM["he_n"], "{:d}")
+    row("arm rotation range deg", res["rotation_range_deg"], f">= {LIM['he_rot_deg']}", res["rotation_range_deg"] >= LIM["he_rot_deg"])
+    row("board spread mm (proposed)", res["board_spread_mm"], f"<= {LIM['he_spread_mm']}", res["board_spread_mm"] <= LIM["he_spread_mm"])
+    row("leave-one-out max mm (proposed)", res["loo_max_mm"], f"<= {LIM['he_loo_mm']}",
+        res["loo_max_mm"] is not None and res["loo_max_mm"] <= LIM["he_loo_mm"])
+    print(f"      method {res['method']}; all methods: {res['methods']}")
+    X = res["T_flange_cam"]
+    print(f"      camera {np.linalg.norm(X[:3, 3]) * 1000:.1f} mm from the flange origin, t = {np.round(X[:3, 3] * 1000, 1).tolist()} mm")
+    if np.linalg.norm(X[:3, 3]) > 0.2:
+        fails.append("distance")
+        print("FAIL  wrist camera more than 0.2 m from the flange: wrong arm/camera pairing?")
+    # external camera: board pose in it at every capture that saw the board
+    ext = [r for r in rows if r.get("external")]
+    if ext and cal["cameras"]["external"]["intrinsics"].get("K") is not None:
+        Ke, De = cc.KD(cal, "external")
+        Te = [cc.solve_pnp(cc.board_corners(board)[r["external"]["ids"]], np.array(r["external"]["px"]), Ke, De)[0] for r in ext]
+        sp = cc.T_spread(Te)
+        row("external board spread mm (proposed)", sp[0], f"<= {LIM['ext_spread_mm']}", sp[0] <= LIM["ext_spread_mm"])
+        boards["T_external_board"] = M(cc.T_mean(Te))
+    else:
+        print("INFO  external camera: no board views or no intrinsics yet (world solve needs them)")
+    if not fails:
+        boards[f"T_{a.arm}base_board"] = M(res["T_base_board"])
+        boards[f"{a.arm}_wristcam_in_board"] = (cc.inv(B[0]))[:3, 3].tolist()
+        cal["cameras"][cam]["extrinsics"].update(
+            T_flange_camera=M(X), method=f"ChArUco eye-in-hand, OpenCV {res['method']}, {res['n']} poses",
+            error_mm=round(res["board_spread_mm"], 2), _source=f"solve.py handeye, session {a.session}, {cc.now()}")
+        cc.save_calib(cal, what=f"handeye {a.arm} ({a.session})")
+
+elif a.what == "world":
+    need = ["T_leftbase_board", "T_rightbase_board", "T_external_board"]
+    miss = [k for k in need if k not in boards]
+    if miss:
+        sys.exit(f"session {a.session} lacks {miss}: run handeye for both arms (and external intrinsics) first")
+    if bcfg.get("thickness_mm") is None:
+        sys.exit("board thickness unknown: board_check.py --set-measured ... --thickness-mm")
+    corners = cc.board_corners(board)
+    w = cm.world_frame(np.array(boards["T_leftbase_board"]), np.array(boards["T_rightbase_board"]),
+                       bcfg["thickness_mm"] / 1000, corners.mean(axis=0), boards["left_wristcam_in_board"])
+    for arm in cc.ARMS:
+        r = w[arm]
+        row(f"{arm} base tilt deg (proposed)", r["base_tilt_deg"], f"<= {LIM['base_tilt_deg']} (rig.py models yaw only)",
+            r["base_tilt_deg"] <= LIM["base_tilt_deg"])
+        print(f"      {arm} base xyz {np.round(r['base_xyz_m'], 4).tolist()} m, yaw {r['base_yaw_deg']:.2f} deg")
+    bc = w["board_center_world"]
+    row("board centre in front of the bases (x>0)", bc[0], "> 0 (else left/right CAN swapped)", bc[0] > 0, "{:.3f}")
+    T_w_ext = w["T_world_board"] @ cc.inv(np.array(boards["T_external_board"]))
+    print(f"      external camera at {np.round(T_w_ext[:3, 3], 3).tolist()} m (world)")
+    if not fails:
+        for arm in cc.ARMS:
+            A_ = cal["arms"][arm]
+            A_.update(base_xyz_m=[round(v, 5) for v in w[arm]["base_xyz_m"]], base_yaw_deg=round(w[arm]["base_yaw_deg"], 3),
+                      base_tilt_deg=round(w[arm]["base_tilt_deg"], 3),
+                      _base=f"ChArUco: one fixed board seen by both wrist cameras, session {a.session}, {cc.now()}")
+            if isinstance(A_.get("box_world_m"), str):          # first time: proposed box, same shape as rig.example.json
+                x0, y0 = A_["base_xyz_m"][0], A_["base_xyz_m"][1]
+                inner = -1 if arm == "left" else 1                # towards the other arm
+                ys = sorted([y0 + inner * 0.35, y0 - inner * 0.30])
+                A_["box_world_m"] = [[round(x0 + 0.10, 3), round(x0 + 0.50, 3)], [round(ys[0], 3), round(ys[1], 3)], [0.0, 0.40]]
+                A_["_box"] = "PROPOSED by solve.py world (rig.example.json box shape around the measured base). Check it."
+        cal["cameras"]["external"]["extrinsics"].update(T_world_camera=M(T_w_ext), method="ChArUco via both arms' hand-eye",
+                                                        _source=f"solve.py world, session {a.session}, {cc.now()}")
+        boards["T_world_board"] = M(w["T_world_board"])
+        cc.save_calib(cal, what=f"world frame ({a.session})")
+
+elif a.what == "pivot":
+    if not a.arm:
+        ap.error("--arm")
+    rows = load(f"pivot_{a.arm}")
+    Ts = [cc.T_pose(r["pose"]) for r in rows]
+    t, q, rms, spread = cm.pivot(Ts)
+    axis, tcp, off = cm.tcp_from_offset(t)
+    row("touches", len(rows), f">= {LIM['pivot_n']}", len(rows) >= LIM["pivot_n"], "{:d}")
+    row("tilt range deg", spread, f">= {LIM['pivot_rot_deg']}", spread >= LIM["pivot_rot_deg"])
+    row("pivot rms mm (proposed)", rms, f"<= {LIM['pivot_rms_mm']}", rms <= LIM["pivot_rms_mm"])
+    row("tip off the approach axis mm (proposed)", off, f"<= {LIM['tcp_offaxis_mm']} (rig.py: tip on one axis)",
+        off <= LIM["tcp_offaxis_mm"])
+    print(f"      tip in flange frame {np.round(t * 1000, 1).tolist()} mm -> approach_axis {axis}, tcp_m {tcp:.4f}")
+    jf = sdir / f"pivot_{a.arm}_jaw.json"
+    jaw = None
+    if jf.exists():
+        j = json.loads(jf.read_text())
+        jaw, ang = cm.jaw_axis(cc.T_pose(j["pose"])[:3, :3], j["jaw_dir_base"], axis)
+        print(f"      jaw_axis {jaw} ({ang:.0f} deg from your x/y answer)")
+    else:
+        fails.append("jaw"); print("FAIL  no jaw answer file (finish the pivot capture with q)")
+    key = f"T_{a.arm}base_board"
+    touch = None
+    if key in boards:
+        cid = rows[0]["corner"]
+        p_vis = (np.array(boards[key]) @ np.append(cc.board_corners(board)[cid], 1))[:3]
+        touch = float(np.linalg.norm(q - p_vis) * 1000)
+        row(f"touch vs camera, corner {cid} mm (proposed)", touch, f"<= {LIM['touch_mm']}", touch <= LIM["touch_mm"])
+    else:
+        print(f"INFO  no {key} in session {a.session}: run handeye first for the touch check")
+    if not fails:
+        g = cal["arms"][a.arm]["gripper"]
+        g.update(tcp_m=round(tcp, 5), approach_axis=axis, jaw_axis=jaw, tip_offset_flange_mm=np.round(t * 1000, 2).tolist(),
+                 _tcp_m=f"pivot on board corner, {len(rows)} touches, rms {rms:.2f} mm, session {a.session}, {cc.now()}. "
+                        "tcp_m is the closed FINGERTIP end (safe for the table-height checks).")
+        cal["gates"][f"pinch_touch_{a.arm}"].update(max_error_mm=None if touch is None else round(touch, 2),
+                                           passed=None if touch is None else touch <= LIM["touch_mm"],
+                                           evidence=str(sdir / f"pivot_{a.arm}.jsonl"))
+        cc.save_calib(cal, what=f"pivot {a.arm} ({a.session})")
+
+print(f"\n{'NOT written: ' + ', '.join(fails) if fails else 'written to ' + str(cc.CALIB)}")
+sys.exit(1 if fails else 0)

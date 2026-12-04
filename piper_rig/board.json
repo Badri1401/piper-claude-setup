@@ -1,0 +1,13 @@
+{
+ "_source": "Read off the printed label of the board (photo board_photo.jpg, 2026-12-04): 'ChArUco 9x12 square 30 mm marker 22 mm DICT_5X5_100 OpenCV 5.0.0 (legacy=False) PRINT AT 100% / ACTUAL SIZE check: 9 squares = 270.0 mm'. Detection on that photo is checked by selftest_calib.py.",
+ "squares_x": 9,
+ "squares_y": 12,
+ "square_length_m": 0.030,
+ "marker_length_m": 0.022,
+ "dictionary": "DICT_5X5_100",
+ "legacy_pattern": false,
+ "measured": false,
+ "nine_squares_mm": null,
+ "thickness_mm": null,
+ "_measure": "Printers scale. Measure 9 squares along the short side with a steel ruler and the board's thickness (paper + backing), then: python piper_rig/board_check.py --set-measured --nine-squares-mm <mm> --thickness-mm <mm>. Square and marker sizes are then scaled from the measurement."
+}

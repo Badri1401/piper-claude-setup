@@ -1,5 +1,7 @@
 # claude_piper: Claude Opus 5.5 drives a bimanual Piper X
 
+**Calibration (shared with the other repo):** `piper_rig/` - one calibration file for the rig, whatever software drives it. Run it with `piper_rig/CALIBRATION_RUNBOOK.md`. The folder is identical in dream-sample and piper-claude-setup.
+
 Claude (`claude-opus-5-5`, effort `high`, the defaults) controls two AgileX Piper X arms, one command per turn.
 Each turn it sees three pictures (external camera, left wrist, right wrist) plus `obs.json`
 (both pinch points, yaw, pitch, gripper opening, whether something is held, distance between grippers), and answers with
