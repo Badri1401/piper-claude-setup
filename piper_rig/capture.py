@@ -8,7 +8,7 @@
                Also records the external camera at every capture. Do the left AND right arm without moving the board.
   pivot      : python piper_rig/capture.py pivot --arm left --corner <id> --session s2 [--move]
                fingers CLOSED; fingertips touch one board corner near the centre (ids: board_check.py --cam; centre corners
-               9x12: 43 or 44, 5x7: 9, 10, 13 or 14, 6x8: 17) from 5-8 tilts; SPACE each.
+               9x12: 43 or 44, 5x7: 9, 10, 13 or 14, 6x8: 17, 4x6: 7) from 5-8 tilts; SPACE each.
 
 Without --move the tool only READS the arm (move it your own way). With --move: keyboard jog, small steps at
 --speed percent, inside a box around the start pose. Never disables the arm. E-stop in reach.

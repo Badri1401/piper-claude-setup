@@ -1,0 +1,9 @@
+{
+ "squares_x": 5,
+ "squares_y": 7,
+ "nominal_square_mm": 140,
+ "nominal_marker_mm": 105,
+ "dictionary": "DICT_4X4_50",
+ "legacy_pattern": false,
+ "paper": "A0"
+}

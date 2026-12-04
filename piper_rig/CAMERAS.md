@@ -125,6 +125,55 @@ Measured on real frames (`board_scale.py`, scale error <= 4.6 % in its selftest)
 - Not measured yet: the external camera's own 95 % size (simulation only), and the scale where a 550x770 board's FAR
   edge lies (outside the 9x12 footprint).
 
+Second set, 2026-12-04 ~21:40 (operator placed: big AprilTag, a sheet of six 38 mm DICT_4X4 markers, the 9x12 board
+farther out on the table; frames `m_*.png`):
+- 38 mm markers (outer black square, assumed = 38 mm), external: short sides 13-15 px, long 16-18 px; scale
+  **0.342-0.395 px/mm** (mean 0.374, 5 of 6 outlines measured). **DICT_4X4 decoded: 1 of 6 (id 21)**, also with the
+  floor off: the real external camera at ~14 px is at the bottom of the curve, as simulated (14 px: 25 %).
+- 9x12 board just behind that sheet (centre px (925, 532)): **0.308 (5th) / 0.342 (median) / 0.392 (95th) px/mm**; the
+  near rows (0.392) agree with the 38 mm sheet in front of them (0.374) within 5 %: independent check of `board_scale`.
+  Markers 6.8-8.6 px: 0/54 decoded.
+- At this placement the 5x7 board would give 82 x 0.308 / 1.046 = **24.1 px: below the 27 px target (1.34x the
+  lower limit)**. At the base-plane placement (0.386) it gives 30.3 px. **So the 5x7 keeps its 1.5x buffer only if
+  its far edge is no farther out than where `board_scale` reads >= 0.345 px/mm**; farther out: markers too small.
+- Right wrist (SC233HGS): the image is BLURRED (variance of Laplacian on the board 383, vs 2010 left wrist and 2785
+  external; visible in the zoom). Its 9x12 markers 12.5-20.9 px: 0/54 decoded, even with the floor off; the 38 mm
+  markers at 37-40 px: decoded. Clean the lens / check focus before hand-eye, then measure again.
+- Left wrist (ar0234): 9x12 markers 11.7-21.1 px, 12/54 decoded (10 with the default floor).
+- Repeat 2026-12-04 ~21:55, nothing moved (board centre within 1 px): 0.300 / 0.335 px/mm vs 0.308 / 0.342: the
+  reading repeats within 3 % (inside the 4.6 % allowance). The 38 mm sheet decoded a DIFFERENT single marker (id 23
+  instead of 21): at ~14 px which marker decodes changes from frame to frame. Right wrist sharpness 398 (was 383).
+- ~22:05, 9x12 turned so its 12 rows (360 mm) run AWAY from the camera, same area: scale by image row, far -> near:
+  0.285, 0.292, 0.317, 0.332, 0.342, **0.361** px/mm (image y 461 -> 569). The 1.5x target (>= 0.345) is met only in
+  the nearest band and nearer (38 mm sheet 0.342-0.395; base-plane placement, image y 579-727: 0.386 / 0.456).
+  Right wrist sharpness 501 (still 3-5x below the others; 0/54 decoded). Left wrist: board behind the gripper finger.
+- Board options against the WORST measured scale, 0.285 / 1.046 = 0.2725 px/mm (27 px needs a >= 99 mm marker):
+
+  | Board (DICT_4X4_50, marker = 0.745 x square) | Marker px at worst | x lower limit | Corners | Fits the measured span? |
+  |---|---|---|---|---|
+  | 5x7 / 110 mm, A1 (printed file) | 22.3 | 1.24 | 24 | only in the nearest ~500 mm |
+  | **4x6 / 135 mm, A1** (`charuco_4x6_135mm_A1.pdf`) | 27.5 | 1.53 | 15 | yes, 540 deep (long side across) |
+  | **5x7 / 140 mm, A0** (`charuco_5x7_140mm_A0.pdf`) | 28.6 | 1.59 | 24 | yes, 700 deep (long side across), 45 mm spare |
+  | 6x8 / 138 mm, A0 | 28.1 | 1.56 | 35 | no: 828 deep |
+
+  "Measured span" = image y 461 -> 727 (~745 mm deep: two 360 mm placements, ~10 px apart in the image; their mm gap was
+  not measured). Both new PDFs render back exactly (15/15 at 135.03 mm, 24/24 at 140.04 mm); the synthetic chain passes
+  on both (15/15). Capture needs >= 12 corners: the 4x6 leaves 3 spare, the A0 5x7 leaves 12.
+- Far-edge rule per board (5th-percentile reading of `board_scale.py` where the board's FAR edge lies, for 27 px after
+  the 4.6 % cut): 5x7/110 >= 0.345, 4x6/135 >= 0.280, 5x7/140 >= 0.269 px/mm. At 22:46 the 9x12 sat slightly farther
+  (centre y 502) and read 0.268 / 0.313: that spot is the A0 board's limit. Live and `--sweep` paths ran (sweep with the
+  board flat on the table only sees 6-8 px, 0 % decoded: hold it up to the camera to measure the 15-30 px range).
+- Sweep 21:52 (`sweep_external_20261204_215203.csv`), board moved around FLAT ON THE TABLE: 365 frames, DICT_5X5 markers
+  6-12 px: **0 % decoded** in every frame. On the table the 9x12 never exceeds ~12 px: the 95 % size must be measured
+  with the board held up towards the camera.
+- Sweep 21:55 (board held up, `sweep_external_20261204_215525.csv`): per-frame rates 50 % at 30 px, ~75 % at 45-50 px
+  are NOT VALID: in many frames the board was partly outside the image and a hand covered the bottom row, but the rate
+  was divided by all 54 markers (and the corner path claimed "whole board"). Fixed: the sweep now counts per marker,
+  only markers fully inside the image (board placed by a homography from >= 3 decoded markers), only frames where
+  the board moves < 30 px/s, and saves every frame. Re-run needed.
+- Big AprilTag: 0 decoded by OpenCV's four AprilTag families although it is ~100 px wide (so not a size problem):
+  its family (bits outside the black ring) is not one OpenCV has. Not needed for ChArUco calibration.
+
 Calculation, with the scale cut by the 4.6 % tool error (0.386 / 1.046 = 0.369 px/mm):
 - 5x7 / 110 mm board (82 mm markers): 82 x 0.369 = **30.3 px >= 27 target, 1.68x the lower limit**.
 - 6x8 / 90 mm board (68 mm markers): 68 x 0.369 = **25.1 px < 27 target (1.39x)**: no full buffer. 5x7 is the pick.

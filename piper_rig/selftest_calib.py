@@ -218,7 +218,8 @@ ses = tmp / "sessions" / "e2e"; ses.mkdir(parents=True)
 J = lambda d: {"ids": d["ids"].tolist(), "px": d["px"].tolist(), "size": [W, H]}
 for c in cc.CAMS:
     (ses / f"intrinsics_{c}.jsonl").write_text("".join(json.dumps({"i": i, c: J(v)}) + "\n" for i, v in enumerate(views)))
-T_ext_board = random_view(dist=(0.8, 0.9), tilt=(35, 45))
+_xs = min(1.0, 1.9 / (0.9 * SCALE))           # external camera <= 1.9 m from the board (rig_calib check allows <= 2.0 m)
+T_ext_board = random_view(dist=(0.8 * _xs, 0.9 * _xs), tilt=(35, 45))
 edet = cc.detect(render(T_ext_board), BOARD)
 corner = ((BCFG['squares_y'] - 1) // 2) * (BCFG['squares_x'] - 1) + (BCFG['squares_x'] - 1) // 2   # a centre corner
 for arm in cc.ARMS:

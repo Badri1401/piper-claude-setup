@@ -12,6 +12,12 @@
 - `board_scale.py` (new): external at the base plane 0.386 px/mm (5th pct) -> 5x7 markers 30.3 px after the 4.6 %
   tool error (target 27 = 18 x 1.5): 5x7 passes, 6x8 (25.1) does not. Far edge needs >= 0.345 px/mm: MEASURE (CAMERAS.md).
   OpenCV's default floor rejects markers < 14.4 px on a 1920 eye. The big tags on the table: 0 decoded by all 4 OpenCV AprilTag families (bits outside the black ring: looks like tagStandard41h12, unverified; pupil-apriltags install was blocked).
+- 21:40 placement (CAMERAS.md "Second set"): 9x12 farther out reads 0.308 px/mm -> 5x7 only 24.1 px there (target 27):
+  keep the big board's far edge where board_scale reads >= 0.345. Right wrist camera is BLURRED (Laplacian 383 vs
+  2010/2785): 0/54 decoded at 12-21 px; fix lens/focus. 38 mm DICT_4X4 at ~14 px on external: 1/6 decoded (real).
+- 22:05 profile far->near 0.285..0.361 px/mm: the printed 5x7/110 gives only 22.3 px at the far side (1.24x). New
+  presets meeting 1.5x at the worst measured spot: 4x6/135 A1 (27.5 px, 15 corners), 5x7/140 A0 (28.6 px, 24 corners),
+  both PDFs verified, selftest 15/15 each (selftest now keeps its external camera <= 1.9 m). Operator to choose.
 - Open: wrist cameras' view of a 550x770 board at hand-eye height (needs >= 12 corners); board.json 270/5 mm unconfirmed.
 
 # Handover update 2026-12-04 20:15: cameras at 3840x1200, H.264 recording

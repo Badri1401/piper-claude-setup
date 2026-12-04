@@ -139,7 +139,8 @@ def measure(img, bcfg, roi=None, ann=None):
     res["source"] = src
     if det is not None:
         short, long_ = sq[:, 2], sq[:, 3]
-        res["blobs"] = res["expected"]
+        nmax = (bcfg["squares_x"] - 1) * (bcfg["squares_y"] - 1)      # not "whole board" unless every corner is seen
+        res["blobs"] = round(res["expected"] * len(det["ids"]) / nmax)
         return _finish(res, gfull, bcfg, sq, short, long_, sq_mm, ratio, x0, y0)
     # local square pitch from centre-to-centre vectors (not blob size: thresholding shrinks blobs). The same-colour
     # neighbours of a solid square sit on its diagonals: d1 = u + v, d2 = u - v, with u, v the board's two local axis
@@ -235,12 +236,71 @@ def report(r, lim):
               f"median {md:5.1f} px {judge(md, lim)}")
 
 
+def report_sweep(allrows, bcfg, a):
+    """allrows: (short px, decoded) of markers fully in view in STILL frames. Bins of 2 px; lower limit = start of the
+    first bin from which every bin with >= 30 markers decodes >= 95 %."""
+    if not allrows:
+        print("no still frame with the board placed (>= 3 markers decoded)")
+        return
+    s = np.array(allrows, float)
+    print(f"\nREAL decode rate per marker (fully in view, board still < {a.still:.0f} px/s), {bcfg['dictionary']}, "
+          f"{len(s)} marker observations:")
+    bins = []
+    for lo in range(int(s[:, 0].min()) // 2 * 2, int(s[:, 0].max()) + 2, 2):
+        m = (s[:, 0] >= lo) & (s[:, 0] < lo + 2)
+        if m.any():
+            bins.append((lo, s[m, 1].mean(), int(m.sum())))
+            print(f"  {lo:3d}-{lo + 2:<3d} px: {s[m, 1].mean():6.1%} decoded  ({m.sum()} markers)")
+    good = [b for b in bins if b[2] >= 30]
+    lim = next((b[0] for k, b in enumerate(good) if all(c[1] >= 0.95 for c in good[k:])), None)
+    if lim is None:
+        print("no size from which every bin (>= 30 markers) decodes >= 95 %")
+        return
+    print(f"lower limit (>= 95 % from here up): {lim} px for {bcfg['dictionary']}")
+    if bcfg["dictionary"].startswith("DICT_5X5"):
+        print(f"  for DICT_4X4: {lim * 6 / 7:.1f} px IF decoding scales with px per cell (4x4 marker = 6 cells, 5x5 = 7): "
+              "an assumption, check on the printed 4x4 board")
+
+
+def per_marker(gray, bcfg, board=None, margin=8):
+    """Every marker of the board that lies FULLY inside the image: (id, short side px, decoded?), plus the corner
+    positions (for motion). The board's place comes from a homography fitted to the decoded marker corners and ChArUco
+    corners (>= 3 markers needed); markers outside the image are not counted. None if the board cannot be placed."""
+    board = board or cc.make_board(bcfg)
+    det = cv2.aruco.ArucoDetector(board.getDictionary(), cv2.aruco.DetectorParameters())   # pipeline defaults
+    cs, ids, _ = det.detectMarkers(gray)
+    if ids is None:
+        return None
+    obj_all, bids = board.getObjPoints(), [int(i) for i in board.getIds().ravel()]
+    idx = {b: k for k, b in enumerate(bids)}
+    dec = {int(i): c.reshape(4, 2) for c, i in zip(cs, ids.ravel()) if int(i) in idx}
+    if len(dec) < 3:
+        return None
+    src = np.concatenate([np.asarray(obj_all[idx[i]])[:, :2] for i in dec])
+    dst = np.concatenate(list(dec.values()))
+    H, _ = cv2.findHomography(src, dst, cv2.RANSAC, 3.0)
+    if H is None:
+        return None
+    h, w = gray.shape[:2]
+    rows = []
+    for b in bids:
+        q = cv2.perspectiveTransform(np.asarray(obj_all[idx[b]])[:, :2].reshape(-1, 1, 2).astype(np.float64), H).reshape(4, 2)
+        if q[:, 0].min() < margin or q[:, 1].min() < margin or q[:, 0].max() > w - margin or q[:, 1].max() > h - margin:
+            continue
+        short = min(np.linalg.norm(q[k] - q[(k + 1) % 4]) for k in range(4))
+        rows.append((b, float(short), b in dec))
+    pts = {i: c.mean(0) for i, c in dec.items()}
+    return {"rows": rows, "pts": pts}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cam", choices=cc.CAMS)
     ap.add_argument("--image")
     ap.add_argument("--roi", help="x,y,w,h (eye pixels): search the board only there")
     ap.add_argument("--sweep", type=float, default=0, help="seconds of live sampling (move the board near -> far)")
+    ap.add_argument("--still", type=float, default=30.0, help="sweep: use frames where the board moves < this px/s")
+    ap.add_argument("--no-show", dest="show", action="store_false", help="sweep without a window")
     ap.add_argument("--fail-below-px", type=float, default=LIM["fail_below_px"])
     ap.add_argument("--design-px", type=float, default=LIM["design_px"])
     ap.add_argument("--buffer", type=float, default=LIM["buffer"])
@@ -276,27 +336,55 @@ def main():
             print(f"  squares used (red circles): {ann}")
             return
         bar = cc.progress(int(a.sweep), "sweep")
-        samples, t0 = [], time.time()
+        out = cc.DATA / "board_scale"
+        out.mkdir(parents=True, exist_ok=True)
+        csv = out / f"sweep_{a.cam}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        frames = csv.with_suffix("")
+        frames.mkdir(exist_ok=True)
+        f = open(csv, "w")
+        f.write("frame,t_s,speed_px_s,marker_id,short_px,decoded\n")
+        board = cc.make_board(bcfg)
+        allrows, t0, win, prev, n = [], time.time(), "board_scale sweep (q = stop)", None, 0
         while time.time() - t0 < a.sweep:
-            r = measure(cam.read(), bcfg, roi)
-            if "k_short" in r and r["blobs"] >= r["expected"] - 2:       # whole board in view only
-                samples.append((r["marker_short_px"][1], r["decoded"] / r["n_markers"]))
-            bar.done = int(time.time() - t0)
-            bar.set_note(f"{len(samples)} samples" + (f", last {samples[-1][0]:.1f} px {samples[-1][1]:.0%}" if samples else ""))
-            time.sleep(0.3)
+            img = cam.read()
+            t = time.time() - t0
+            n += 1
+            cv2.imwrite(str(frames / f"f{n:04d}_t{t:05.1f}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            r = per_marker(g, bcfg, board)
+            speed = None
+            if r is not None and prev is not None:
+                common = set(r["pts"]) & set(prev[1])
+                if len(common) >= 3:
+                    speed = float(np.median([np.linalg.norm(r["pts"][i] - prev[1][i]) for i in common])) / (t - prev[0])
+            prev = (t, r["pts"]) if r is not None else None
+            txt, col = "board not found (needs >= 3 markers decoded)", (0, 0, 255)
+            if r is not None:
+                for mid, sp, d in r["rows"]:
+                    f.write(f"{n},{t:.2f},{'' if speed is None else round(speed, 1)},{mid},{sp:.2f},{int(d)}\n")
+                    if speed is not None and speed < a.still:
+                        allrows.append((sp, d))
+                med = np.median([x[1] for x in r["rows"]]) if r["rows"] else 0
+                nd = sum(x[2] for x in r["rows"])
+                still = speed is not None and speed < a.still
+                txt = f"marker ~{med:.0f} px, {nd}/{len(r['rows'])} in view decoded" + ("" if still else "  HOLD STILL")
+                col = (0, 200, 0) if still else (0, 165, 255)
+            if a.show:
+                v = cv2.resize(img, None, fx=0.5, fy=0.5)
+                cv2.putText(v, txt, (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 0, 0), 6)
+                cv2.putText(v, txt, (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.1, col, 2)
+                cv2.putText(v, f"{a.sweep - t:.0f} s left", (20, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+                cv2.imshow(win, v)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+            bar.done = min(int(t), int(a.sweep))
+            bar.set_note(f"{len(allrows)} still markers")
         bar.close()
-        if not samples:
-            print("no frame with the whole 9x12 board in view")
-            return
-        s = np.array(samples)
-        print(f"\nREAL decode rate of the {bcfg['dictionary']} markers vs marker short side ({len(s)} frames):")
-        for lo in range(int(s[:, 0].min()) // 2 * 2, int(s[:, 0].max()) + 2, 2):
-            m = (s[:, 0] >= lo) & (s[:, 0] < lo + 2)
-            if m.any():
-                print(f"  {lo:3d}-{lo + 2:<3d} px: {s[m, 1].mean():5.0%} decoded  ({m.sum()} frames)")
-        full = s[s[:, 1] >= 0.95, 0]
-        if len(full):
-            print(f"smallest size with >= 95 % decoded: {full.min():.1f} px  -> use it as --design-px (buffer x{a.buffer} on top)")
+        f.close()
+        if a.show:
+            cv2.destroyAllWindows()
+        print(f"per-marker samples: {csv}; every frame: {frames}")
+        report_sweep(allrows, bcfg, a)
     finally:
         cam.close()
 
