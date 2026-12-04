@@ -1,7 +1,8 @@
 # TODO: Claude Opus 5.5 (high effort) on the bimanual Piper X
 
 Tick a box only when its **Done when** check passed; note the evidence (`runs/<time>/` or pasted output).
-Nothing before **E1** moves an arm. You run every `sudo` and hardware command.
+Nothing before **E1** moves an arm, except `piper_rig/capture.py ... --move` in C3 (10 %, 1-10 mm steps, e-stop in hand).
+You run every `sudo` and hardware command.
 
 ## A. Software (laptop)
 - [x] A1 `.venv/bin/python test_claude.py` → `11/11 test groups passed` (2026-12-03)
@@ -20,14 +21,15 @@ Nothing before **E1** moves an arm. You run every `sudo` and hardware command.
   Done when: `ip -br link | grep can` shows both UP.
 - [ ] C2 `check_rig.py --can can_left can_right`. Done when: both arms print a pose; you know which `/dev/video*` is
   external, left wrist, right wrist (look at `runs/rig_check/*.jpg`).
-- [ ] C3 `cp rig.example.json rig.json`; fill `cams`, each arm's `can`, `base_xyz` (base centre in the world frame:
-  origin on the table midway between the bases, +x forward, +y left, +z up), `base_yaw_deg`, `table_z` (table top in that
-  frame; if the bases stand on the table, 0), `tcp_m` (flange face to the centre between the fingertips), and `box`es.
-- [ ] C4 `pose_check.py --watch`, move each arm by hand / teach pendant. Done when: 10 cm forward raises x by ~0.10,
-  10 cm left raises y by ~0.10, and the two arms agree on a point both touch (≤ 1 cm).
-- [ ] C5 Axes: with a gripper pointing straight down, `pitch_deg` ≈ 90; the jaws close along the `yaw_deg` heading.
-  Done when both hold. If not: change `approach_axis` / `jaw_axis` in rig.json (e.g. `"z"`, `"-z"`, `"x"`, `"y"`) and repeat.
-- [ ] C6 E-stop and power-off tested by hand.
+- [ ] C3 **Rig calibration with the ChArUco board** (replaces typing rig.json by hand): `piper_rig/CALIBRATION_RUNBOOK.md`
+  steps 0-10 (board ruler check, cam_probe, arm_probe, intrinsics x3, hand-eye both arms, world, pivot both arms).
+  Done when: every `solve.py` prints no FAIL; outputs pasted for review. Fills cams, can, base_xyz/yaw, table, tcp_m,
+  approach/jaw axes, boxes (PROPOSED: check them) in `~/piper_rig_data/calibration.json`.
+- [ ] C4 `rig.json` generated, never typed: `.venv/bin/python piper_rig/rig_calib.py claude -o rig.json` (runbook step 11.1).
+- [ ] C5 Axes gate: `pose_check.py --watch`; 10 cm forward raises x by ~0.10, 10 cm left raises y by ~0.10, gripper
+  straight down shows `pitch_deg` ≈ 90. Then `piper_rig/rig_calib.py gate --gate axes --passed yes --evidence "..."`.
+- [ ] C6 E-stop and power-off tested by hand; `piper_rig/rig_calib.py gate --gate estop --passed yes --evidence "..."`.
+  Done when: `piper_rig/rig_calib.py check` says 0 FAIL.
 
 ## D. Dry run (real cameras and poses, arms do NOT move)
 - [ ] D1 `run_claude.py --task "<simple task>" --robot piper --cams live`. Done when: obs.json at move 0 matches C4,
@@ -45,4 +47,6 @@ Nothing before **E1** moves an arm. You run every `sudo` and hardware command.
 - V3 A "no solution / singularity / joint limit" status counts only 0.5 s after a step is sent (`unreach_grace_s`), in case
   the status from the previous command is stale. If every move after one refusal says `not_reached`, report it.
 - V4 Gripper width feedback units (m) and `gripper_open_m` 0.07 vs the real Piper X stroke; `holding_min_m` 4 mm.
+- V6 Cameras: the calibration uses the full 1920x1200 left eye of each ORB; `hw.LiveCams` still asks for 640x480 and
+  does not crop the side-by-side frame (`piper_rig/rig_calib.crop_eye` exists, not wired in). Check what Claude sees in D1.
 - V5 Seconds per Claude turn at high effort with three pictures (sets how long a task takes).

@@ -1,5 +1,28 @@
 # HANDOVER: claude_piper (Claude Opus 5.5 on the bimanual Piper X), 2026-12-03
 
+## Update 2026-12-04: shared rig calibration `piper_rig/` (same folder in dream-sample and piper-claude-setup)
+- **What:** one calibration of the rig (`~/piper_rig_data/calibration.json` on the rig PC), used by every controller.
+  Run it with `piper_rig/CALIBRATION_RUNBOOK.md` (terminals T1-T3, steps 0-13, pass limits, failure branches).
+- **Board:** read off its label (`piper_rig/board_photo.jpg`): ChArUco 9x12, 30 mm squares, 22 mm markers, DICT_5X5_100,
+  legacy=False. The photo gives 88/88 corners; legacy=True finds 0.
+- **Fills:**
+  - camera devices (by-path), USB ports, firmware;
+  - K/D of all 3 cameras;
+  - wrist camera on each flange (hand-eye);
+  - base xyz/yaw, table, external camera pose;
+  - tcp_m, approach/jaw axes (pivot on a board corner);
+  - touch-vs-camera gate.
+
+  Then it generates claude `rig.json`, the `run_dream.py` flags and the pi0.5 (ALOHA layout) keys.
+- **Tests (laptop, OpenCV 5.1.0):** `piper_rig/selftest_calib.py` 11/11, `piper_rig/rig_calib.py selftest` 9/9,
+  `test_claude.py` 11/11. **Not run on the rig yet.**
+- **Open:**
+  - "Proposed" pass limits (5 mm spread, 10 mm touch, 1 px) are not agreed.
+  - The proposed boxes need your check.
+  - `hw.LiveCams` still reads 640x480 with no eye crop.
+  - The jog (`capture.py --move`) is the first `move_p` on the real arm.
+- **Next:** runbook step 0 on the Jetson; paste each `solve.py` output.
+
 ## Goal (user, 2026-12-03)
 Run **Claude Opus 5.5, effort high** (not DreamZero / Dream 0, not pi0.5 for now) as the controller of the bimanual
 AgileX Piper X rig, first real run TODAY. Own repo https://github.com/Badri1401/piper-claude-setup (public; user makes it private
