@@ -79,6 +79,11 @@ You run every `sudo` and hardware command.
 - [ ] G2 C1: `can_left` / `can_right` up.
 - [x] G3 three cameras on USB (2026-12-04 18:50: two SC233HGS, one ar0234_mic listed; not yet probed).
 - [ ] G4 runbook step 2: board measured with a ruler and its thickness.
+- [ ] G6 Table board for steps 6-10 (2026-12-04): external camera reads 0 corners of the 9x12/30 mm board on the table
+  (markers ~11 px). Print `piper_rig/boards/charuco_5x7_110mm_A1.pdf` (or `charuco_6x8_90mm_A1.pdf`) on A1 at 100 %,
+  matte, on foam board; `board_print.py <preset> --use`; measure (`--squares-mm`); session `s2`.
+  Done when: `board_check.py --cam external` with the board on the table shows all corners (24 or 35) AND
+  `board_check.py --cam left_wrist` / `right_wrist` show >= 12 at hand-eye height (not known yet).
 - [x] G5 Cameras at 3840x1200 (2026-12-04 20:10): SC233HGS units have the 1080/1200 UVC modes swapped (ask 3840x1080
   -> real 3840x1200; template match: 1080 = 1200 minus 60 rows top and bottom). `cam_probe --assign` stores
   `stream.request`; `calib_core.Cam` opens all three at 1920x1200 per eye. `record_h264.py`: H.264 30.0 fps x3, real

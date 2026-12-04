@@ -9,5 +9,8 @@
  "measured": true,
  "nine_squares_mm": 270.0,
  "thickness_mm": 5.0,
- "_measure": "Printers scale. Measure 9 squares along the short side with a steel ruler and the board's thickness (paper + backing), then: python piper_rig/board_check.py --set-measured --nine-squares-mm <mm> --thickness-mm <mm>. Square and marker sizes are then scaled from the measurement."
+ "_measure": "Printers scale. Measure 9 squares along the short side with a steel ruler and the board's thickness (paper + backing), then: python piper_rig/board_check.py --set-measured --nine-squares-mm <mm> --thickness-mm <mm>. Square and marker sizes are then scaled from the measurement.",
+ "preset": "charuco_9x12_30mm",
+ "nominal_square_mm": 30.0,
+ "nominal_marker_mm": 22.0
 }

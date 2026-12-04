@@ -6,8 +6,9 @@
   handeye    : python piper_rig/capture.py handeye --arm left --session s1 [--move]
                board FIXED flat on the table. Wrist camera sees it from 12-20 different arm poses; SPACE = capture.
                Also records the external camera at every capture. Do the left AND right arm without moving the board.
-  pivot      : python piper_rig/capture.py pivot --arm left --corner 40 --session s1 [--move]
-               fingers CLOSED; fingertips touch board corner 40 (ids: board_check.py --cam) from 5-8 tilts; SPACE each.
+  pivot      : python piper_rig/capture.py pivot --arm left --corner <id> --session s2 [--move]
+               fingers CLOSED; fingertips touch one board corner near the centre (ids: board_check.py --cam; centre corners
+               9x12: 43 or 44, 5x7: 9, 10, 13 or 14, 6x8: 17) from 5-8 tilts; SPACE each.
 
 Without --move the tool only READS the arm (move it your own way). With --move: keyboard jog, small steps at
 --speed percent, inside a box around the start pose. Never disables the arm. E-stop in reach.
@@ -47,6 +48,8 @@ cal = cc.load_calib()
 bcfg = cc.load_board_cfg()
 board = cc.make_board(bcfg)
 NMAX = (bcfg["squares_x"] - 1) * (bcfg["squares_y"] - 1)
+if a.mode == "pivot" and not 0 <= a.corner < NMAX:
+    ap.error(f"--corner {a.corner}: this board has corners 0..{NMAX - 1} (see them live: board_check.py --cam ...)")
 out = cc.session_dir(a.session)
 cc.session_board(out, bcfg)                    # the session remembers its board; another board -> refused
 tag = f"{a.mode}_{a.cam or a.arm}"

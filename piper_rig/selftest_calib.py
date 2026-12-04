@@ -2,10 +2,12 @@
 """Offline tests of the calibration chain, no hardware. Synthetic images of the real board (9x12, DICT_5X5_100,
 30/22 mm) rendered with known camera poses go through detection -> PnP -> solvers; answers are compared with the truth.
 Also: detection on the real board photo, and planted failures.   python piper_rig/selftest_calib.py
+Runs on the 9x12 preset by default; SELFTEST_BOARD=charuco_5x7_110mm (or charuco_6x8_90mm) runs the chain on that board.
 """
 import copy
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -16,10 +18,17 @@ import calib_core as cc
 import calib_math as cm
 
 rng = np.random.default_rng(1)
-BCFG = cc.load_board_cfg(require_measured=False)
+# The synthetic chain runs on a board PRESET (piper_rig/boards/<name>.json), not on the active board.json, so the test
+# does not change when the rig switches boards. SELFTEST_BOARD=charuco_5x7_110mm runs it on another preset.
+PRESET = os.environ.get("SELFTEST_BOARD", "charuco_9x12_30mm")
+_p = json.loads((cc.HERE / "boards" / f"{PRESET}.json").read_text())
+BCFG = dict(_p, square_length_m=_p["nominal_square_mm"] / 1000, marker_length_m=_p["nominal_marker_mm"] / 1000)
 BOARD = cc.make_board(BCFG)
 SQ = BCFG["square_length_m"]
-PX = 80                                                      # board render: pixels per square
+NMAX = (BCFG["squares_x"] - 1) * (BCFG["squares_y"] - 1)
+SCALE = math.hypot(BCFG["squares_x"], BCFG["squares_y"]) * SQ / math.hypot(0.27, 0.36)   # scene scale vs the 9x12 board
+MINC = min(12, NMAX // 2)                                    # corners needed per hand-eye view
+PX = 80 if SCALE < 1.5 else 40                               # board render: pixels per square
 BIMG = BOARD.generateImage((BCFG["squares_x"] * PX, BCFG["squares_y"] * PX), marginSize=0)
 W, H = 1920, 1200
 K_TRUE = np.array([[1000.0, 0, 955.0], [0, 1000.0, 610.0], [0, 0, 1]])
@@ -28,7 +37,8 @@ ok_n, results = 0, []
 
 
 def render(T_cam_board, K=K_TRUE):
-    S = np.array([[SQ / PX, 0, 0], [0, SQ / PX, 0], [0, 0, 1.0]])
+    # pixel u of the board image covers [u, u+1) * SQ/PX: its centre is board x = (u + 0.5) * SQ/PX
+    S = np.array([[SQ / PX, 0, 0.5 * SQ / PX], [0, SQ / PX, 0.5 * SQ / PX], [0, 0, 1.0]])
     Hm = K @ np.column_stack([T_cam_board[:3, 0], T_cam_board[:3, 1], T_cam_board[:3, 3]]) @ S
     img = cv2.warpPerspective(BIMG, Hm, (W, H), flags=cv2.INTER_AREA, borderValue=255)
     img = cv2.GaussianBlur(img, (3, 3), 0.7)
@@ -48,7 +58,7 @@ def look_at(eye, target, roll_deg=0.0):
 
 def random_view(dist=(0.35, 0.6), tilt=(5, 30)):
     th, ph = math.radians(rng.uniform(*tilt)), rng.uniform(0, 2 * math.pi)
-    d = rng.uniform(*dist)
+    d = rng.uniform(*dist) * SCALE
     eye = CENTER + d * np.array([math.sin(th) * math.cos(ph), math.sin(th) * math.sin(ph), -math.cos(th)])
     return cc.inv(look_at(eye, CENTER + rng.normal(0, 0.02, 3) * [1, 1, 0], rng.uniform(-40, 40)))   # T_cam_board
 
@@ -62,14 +72,18 @@ def check(name, cond, detail=""):
 
 bar = cc.progress(10, "selftest")
 # 1. real photo: the board parameters read off the label must detect
-img = cv2.imread(str(cc.HERE / "board_photo.jpg"))
-det = cc.detect(img, BOARD)
-n = 0 if det is None else len(det["ids"])
-check("real photo: ChArUco corners detected with 9x12 / DICT_5X5_100 / legacy=False", n >= 40, f"{n}/88")
-b2 = copy.deepcopy(BCFG); b2["legacy_pattern"] = True
-d2 = cc.detect(img, cc.make_board(b2))
-check("planted: legacy=True board finds fewer corners on the photo", (0 if d2 is None else len(d2["ids"])) < n,
-      f"{0 if d2 is None else len(d2['ids'])} vs {n}")
+print(f"board preset {PRESET}: {BCFG['squares_x']}x{BCFG['squares_y']}, {SQ * 1000:.0f} mm, {NMAX} corners, scene x{SCALE:.2f}")
+if PRESET == "charuco_9x12_30mm":                            # the photo is of that board
+    img = cv2.imread(str(cc.HERE / "board_photo.jpg"))
+    det = cc.detect(img, BOARD)
+    n = 0 if det is None else len(det["ids"])
+    check("real photo: ChArUco corners detected with 9x12 / DICT_5X5_100 / legacy=False", n >= 40, f"{n}/88")
+    b2 = copy.deepcopy(BCFG); b2["legacy_pattern"] = True
+    d2 = cc.detect(img, cc.make_board(b2))
+    check("planted: legacy=True board finds fewer corners on the photo", (0 if d2 is None else len(d2["ids"])) < n,
+          f"{0 if d2 is None else len(d2['ids'])} vs {n}")
+else:
+    print("SKIP  real photo checks (the photo shows the 9x12 board)")
 bar.step(note="photo")
 
 # 2. PnP on a rendered view
@@ -84,7 +98,7 @@ bar.step(note="pnp")
 views = []
 while len(views) < 15:
     det = cc.detect(render(random_view(tilt=(10, 40))), BOARD)
-    if det is not None and len(det["ids"]) >= 20:
+    if det is not None and len(det["ids"]) >= min(20, int(0.6 * NMAX)):
         views.append(det)
 r = cm.intrinsics(views, BOARD, (W, H))
 K = np.array(r["K"])
@@ -109,7 +123,7 @@ for arm in ("left", "right"):
         A_i = T_base_cam @ cc.inv(X_true[arm])                 # flange pose that puts the camera there
         A_i[:3, :3] = cc.rpy_to_R(*cc.R_to_rpy(A_i[:3, :3]))   # through the pyAgxArm rpy round trip
         det = cc.detect(render(Tcb), BOARD)
-        if det is None or len(det["ids"]) < 12:
+        if det is None or len(det["ids"]) < MINC:
             continue
         Tm, _ = cc.board_pose(det, BOARD, K_TRUE, np.zeros(5))
         pose = cc.pose_of(A_i)                                 # what get_flange_pose would report
@@ -206,7 +220,7 @@ for c in cc.CAMS:
     (ses / f"intrinsics_{c}.jsonl").write_text("".join(json.dumps({"i": i, c: J(v)}) + "\n" for i, v in enumerate(views)))
 T_ext_board = random_view(dist=(0.8, 0.9), tilt=(35, 45))
 edet = cc.detect(render(T_ext_board), BOARD)
-corner = 40
+corner = ((BCFG['squares_y'] - 1) // 2) * (BCFG['squares_x'] - 1) + (BCFG['squares_x'] - 1) // 2   # a centre corner
 for arm in cc.ARMS:
     (ses / f"handeye_{arm}.jsonl").write_text("".join(json.dumps({"i": i, "pose": r["pose"], f"{arm}_wrist": J(r["det"]),
                                                                    "external": J(edet)}) + "\n" for i, r in enumerate(raw[arm])))
@@ -272,7 +286,7 @@ except AssertionError:
 import tempfile as _tf  # noqa: E402
 _sd = Path(_tf.mkdtemp())
 _b1 = dict(BCFG, measured=True)
-_b2 = dict(_b1, squares_x=5, squares_y=7, square_length_m=0.11, marker_length_m=0.082, dictionary="DICT_4X4_50")
+_b2 = dict(_b1, squares_x=_b1["squares_x"] + 1)               # any other board
 okb = cc.session_board(_sd, _b1) == _b1 and cc.session_board(_sd) == _b1 and cc.session_board(_sd, dict(_b1)) == _b1
 try:
     cc.session_board(_sd, _b2)
@@ -286,6 +300,38 @@ _big = cc.make_board(dict(squares_x=5, squares_y=7, square_length_m=0.11, marker
 _d = cc.detect(cv2.copyMakeBorder(_img, 60, 60, 60, 60, cv2.BORDER_CONSTANT, value=255), _big)
 check("boards: a session keeps its board and refuses another; the 5x7/110 mm print image detects 24/24",
       okb and _d is not None and len(_d["ids"]) == 24, f"{0 if _d is None else len(_d['ids'])}/24")
+import contextlib as _cl, io as _io, shutil as _shu  # noqa: E401,E402
+_h = Path(_tf.mkdtemp()); (_h / "boards").mkdir()
+for _f in ("charuco_9x12_30mm.json", "charuco_5x7_110mm.json"):
+    _shu.copy(cc.HERE / "boards" / _f, _h / "boards" / _f)
+_m = dict(json.loads((_h / "boards" / "charuco_9x12_30mm.json").read_text()), preset="charuco_9x12_30mm", measured=True,
+          square_length_m=0.0301, marker_length_m=0.02207, thickness_mm=4.5)
+(_h / "board.json").write_text(json.dumps(_m))
+_oh, _ob = bp.HERE, bp.BOARDS
+bp.HERE, bp.BOARDS = _h, _h / "boards"
+try:
+    with _cl.redirect_stdout(_io.StringIO()):
+        bp.use("charuco_5x7_110mm")
+        _a1 = json.loads((_h / "board.json").read_text())
+        bp.use("charuco_9x12_30mm")
+        _a2 = json.loads((_h / "board.json").read_text())
+finally:
+    bp.HERE, bp.BOARDS = _oh, _ob
+check("board_print --use: switch to 5x7 (not measured), back to 9x12 restores its ruler measurement",
+      _a1["squares_x"] == 5 and _a1["measured"] is False and _a1["preset"] == "charuco_5x7_110mm"
+      and _a2["square_length_m"] == 0.0301 and _a2["thickness_mm"] == 4.5 and _a2["measured"] is True,
+      f"after: {_a2['square_length_m']} m, {_a2['thickness_mm']} mm")
+_vs = []
+for _name in ("charuco_5x7_110mm", "charuco_6x8_90mm"):
+    _pdf = cc.HERE / "boards" / f"{_name}_A1.pdf"
+    _cfg = json.loads((cc.HERE / "boards" / f"{_name}.json").read_text())
+    _v = bp.verify_pdf(_pdf, _cfg) if _pdf.exists() else {"corners": 0, "of": -1, "square_mm": None}
+    if _v is not None:
+        _vs.append((_name, _v["corners"] == _v["of"] and abs((_v["square_mm"] or 0) - _cfg["nominal_square_mm"]) < 0.5, _v))
+if _vs:
+    check("board PDFs (A1): rendered back, every corner found, square size within 0.5 mm",
+          all(ok for _, ok, _ in _vs), "; ".join(f"{nm}: {v['corners']}/{v['of']}, {v['square_mm'] and round(v['square_mm'], 2)} mm"
+                                                 for nm, _, v in _vs))
 check("uvc_xu: UVCIOC_CTRL_QUERY = linux/uvcvideo.h value; the tool refuses SET requests",
       ux.UVCIOC_CTRL_QUERY == 0xC0107521 and ro, hex(ux.UVCIOC_CTRL_QUERY))
 bar.close()

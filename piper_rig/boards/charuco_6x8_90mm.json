@@ -1,0 +1,10 @@
+{
+ "_source": "Alternative big board (2026-12-04): more corners (35) than 5x7/110 mm (24), smaller markers: ~38 px on the table in the external camera vs ~46 px (simulated limit ~27-30 px). board_print.py makes the PDF.",
+ "squares_x": 6,
+ "squares_y": 8,
+ "nominal_square_mm": 90.0,
+ "nominal_marker_mm": 68.0,
+ "dictionary": "DICT_4X4_50",
+ "legacy_pattern": false,
+ "paper": "A1"
+}

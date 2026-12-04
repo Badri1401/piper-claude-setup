@@ -10,8 +10,11 @@ This folder is **identical in both repos** (dream-sample and piper-claude-setup)
 ## Files
 | File | What |
 |---|---|
-| `board.json` | the ChArUco board, from its printed label: 9x12, 30 mm squares, 22 mm markers, DICT_5X5_100, legacy=False; ruler measurement and thickness |
+| `board.json` | the ACTIVE ChArUco board (a copy of a preset in `boards/` + its ruler measurement and thickness); first board: 9x12, 30 mm, 22 mm, DICT_5X5_100, legacy=False. Every session keeps its own copy (`sessions/<s>/board.json`) |
 | `board_photo.jpg` | photo of the board (88/88 corners detected: checks the board settings) |
+| `boards/` | board presets (`charuco_9x12_30mm`, `charuco_5x7_110mm`, `charuco_6x8_90mm`), the A1 print PDFs of the two table boards, and `<preset>.measured.json` (a board's ruler measurement, kept when switching) |
+| `board_print.py` | makes a preset's print PDF (exact mm, checked by rendering it back) and switches the active board (`--use`) |
+| `cam_modes.py`, `uvc_xu.py`, `CAMERAS.md` | real camera picture size per mode (the SC233HGS 1080/1200 swap), read-only vendor-control dump, camera notes |
 | `calibration.example.json` | template of the calibration file; every gap is `FILL_ME (<tool that fills it>)` |
 | `cam_probe.py`, `arm_probe.py` | cameras (by-path device, USB port, stream size); arms read-only (USB port, firmware) |
 | `capture.py` | live capture: `intrinsics`, `handeye` (board fixed), `pivot` (fingertip touches); `--move` = keyboard jog |

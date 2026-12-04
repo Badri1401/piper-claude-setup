@@ -4,8 +4,13 @@ One calibration of the rig, used by every controller (Claude: `claude_piper`, Dr
 The `piper_rig/` folder is **identical in both repos**. Run it from either; the results go to ONE file on the rig PC:
 `~/piper_rig_data/calibration.json` (every change keeps the old one in `~/piper_rig_data/backups/`).
 
-**Board** (from its printed label, photo `board_photo.jpg`): ChArUco **9 x 12**, square **30 mm**, marker **22 mm**,
-**DICT_5X5_100**, OpenCV **legacy=False**. Checked: the photo gives 88/88 corners with these settings and 0 with legacy=True.
+**Boards** (presets in `boards/`, the active one is `board.json`; see step 2):
+- First board, from its printed label (photo `board_photo.jpg`): ChArUco **9 x 12**, square **30 mm**, marker **22 mm**,
+  **DICT_5X5_100**, OpenCV **legacy=False**. The photo gives 88/88 corners with these settings and 0 with legacy=True.
+  Too small for the external camera on the table (step 2).
+- Table boards for steps 6-10 (A1 PDFs in `boards/`): **5 x 7, 110 mm squares, 82 mm markers** (24 corners, markers
+  ~46 px in the external camera on the table) or **6 x 8, 90 mm, 68 mm** (35 corners, ~38 px). Both DICT_4X4_50,
+  legacy=False.
 
 **What gets measured, and by which step** (nothing typed by hand except the ruler readings and one x/y answer):
 
@@ -61,8 +66,11 @@ Expected: `ip -br link | grep can` shows `can_left` and `can_right` UP.
   use a NEW `--session` (a session keeps its board in `sessions/<s>/board.json` and refuses another one).
 
 1. With a steel ruler, measure **9 squares along the short side** (label says 270.0 mm) and the **board thickness** (paper + backing).
-2. `$PY piper_rig/board_check.py --set-measured --nine-squares-mm 270.0 --thickness-mm 5.0` (your numbers).
-   Expected: `board.json: square 30.000 mm, marker 22.000 mm, ...`. Refused if more than 5 % off 30 mm: re-measure.
+2. `$PY piper_rig/board_check.py --set-measured --squares-mm <ALL squares along the short side> --thickness-mm <mm>`
+   (9x12: 9 squares ~270 mm; 5x7: 5 squares ~550 mm; 6x8: 6 squares ~540 mm). Expected: `board.json: square ... mm`.
+   Refused if more than 5 % off the printed size: re-measure (or re-print at 100 %).
+   Switching boards: `$PY piper_rig/board_print.py <preset> --use` (keeps each board's measurement in
+   `boards/<preset>.measured.json` and restores it when you switch back).
 3. The board must be flat and rigid. Your photo shows a **strong glare** in the middle: turn the board or the light
    until no white patch covers squares (glare = missed corners or rejected captures).
 
@@ -101,7 +109,8 @@ Repeat for `--cam right_wrist` and `--cam external` (for the external camera, ca
 
 ### 6. Fix the board on the table (do not touch it until step 10 is done)
 Flat, taped on all 4 sides, where **both wrist cameras can see it from above** and the **external camera sees all of it**.
-Check: `$PY piper_rig/board_check.py --cam external` (many corners, ideally 88/88).
+Check: `$PY piper_rig/board_check.py --cam external` (many corners, ideally all: 24 on 5x7, 35 on 6x8). Use the table
+board here and a new session (e.g. `s2`) for steps 7-10.
 
 ### 7. Hand-eye, left arm (T2; `--move` moves the arm: e-stop in hand)
 ```bash
@@ -130,9 +139,10 @@ box per arm. Pass: base tilt <= 2 deg each (rig.py models yaw only), board centr
 Look at the proposed `box_world_m` in `calibration.json`; change it if needed and delete its `_box` note.
 
 ### 10. Fingertip (TCP) by touching one corner, each arm (`--move`, e-stop in hand)
-Pick a corner id near the board centre: `$PY piper_rig/board_check.py --cam left_wrist` shows the ids.
+Pick a corner id near the board centre: `$PY piper_rig/board_check.py --cam left_wrist` shows the ids (centre
+corners: 9x12 43 or 44, 5x7 9, 10, 13 or 14, 6x8 17; corner 40 of the 9x12 board is at its EDGE).
 ```bash
-$PY piper_rig/capture.py pivot --arm left --corner 40 --session s1 --move
+$PY piper_rig/capture.py pivot --arm left --corner 17 --session s2 --move
 ```
 `c` closes the gripper. Bring the closed fingertips down onto the corner with step `3` (1 mm) until they **just touch**
 (do not press), SPACE. Lift 2 cm (`r`), tilt 5-10 deg (`i/k/j/l`), come back onto the SAME corner, SPACE. **6 touches**

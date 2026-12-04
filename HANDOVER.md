@@ -1,3 +1,16 @@
+# Handover update 2026-12-04 21:10: table board, board presets, test fixes
+- External camera on the table: 0/88 corners of the 9x12/30 mm board (markers ~11 px; tuning/upscaling/CLAHE: still 0).
+  Simulation: reliable from ~27-30 px. New presets `piper_rig/boards/`: 5x7/110 mm (~46 px, 24 corners, 24/24 when
+  composited into the real frame) and 6x8/90 mm (~38 px, 35 corners). A1 PDFs made by `board_print.py`, checked by
+  rendering back (24/24 at 110.04 mm, 35/35 at 90.04 mm). Not printed yet.
+- Sessions keep their board (`sessions/<s>/board.json`); `board_print.py <preset> --use` switches the active board and
+  keeps/restores each board's ruler measurement. Intrinsics in `s1` (9x12 held close), table steps in `s2`.
+- Fixed: runbook pivot example `--corner 40` is at the 9x12 board's EDGE (centre: 43/44; 5x7: 9/10/13/14; 6x8: 17);
+  capture.py now refuses a corner id the board does not have. selftest_calib used the ACTIVE board (broke on a big board)
+  and had a half-pixel render offset (1.6-1.95 mm PnP error on big boards, 0.01-0.02 mm after the fix): now runs on a
+  preset (`SELFTEST_BOARD=`), 16/16 (9x12), 14/14 (5x7, 6x8). capture.py shows CAPTURED / REJECTED in the window.
+- Open: wrist cameras' view of a 550x770 board at hand-eye height (needs >= 12 corners); board.json 270/5 mm unconfirmed.
+
 # Handover update 2026-12-04 20:15: cameras at 3840x1200, H.264 recording
 - Tests: test_claude 13/13 (new `t_h264_record`), selftest_calib 13/13, rig_calib selftest 8/8; dream-sample test_all 19/19.
 - dream-sample pulled to `acf018a` (TODO.md conflict resolved: J1, J3 ticked; J2 unticked, bar now 19/19).

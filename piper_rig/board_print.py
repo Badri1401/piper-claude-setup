@@ -100,23 +100,74 @@ def make(name):
     png = BOARDS / f"{name}_board_only_{px_sq}px_per_square.png"
     cv2.imwrite(str(png), img)
     print(f"{pdf}  ({cfg['paper']} {pw}x{ph} mm page, board {bw}x{bh} mm, {px_sq / cfg['nominal_square_mm'] * 25.4:.0f} dpi)")
+    v = verify_pdf(pdf, cfg)
+    if v is None:
+        print("  (pdftoppm not installed: PDF not checked)")
+    else:
+        ok = v["corners"] == v["of"] and v["square_mm"] is not None and abs(v["square_mm"] - cfg["nominal_square_mm"]) < 0.5
+        print(f"  checked by rendering the PDF: {v['corners']}/{v['of']} corners, square "
+              f"{v['square_mm'] if v['square_mm'] is None else round(v['square_mm'], 2)} mm (render 0.25 mm/px) "
+              f"(nominal {cfg['nominal_square_mm']})  {'PASS' if ok else 'FAIL'}")
+        if not ok:
+            raise SystemExit(1)
     print(f"{png}  (board only; if a print shop needs an image, scale it so {cfg['squares_x']} squares = {bw:.1f} mm)")
     return pdf
 
 
 def use(name):
-    src = BOARDS / f"{name}.json"
-    cfg = json.loads(src.read_text())
+    """Make preset <name> the active board.json. The active board's measurement (ruler, thickness) is kept in
+    boards/<its preset>.measured.json and restored when that preset is made active again."""
     dst = HERE / "board.json"
     if dst.exists():
         old = json.loads(dst.read_text())
-        keep = BOARDS / f"active_before_{name}.json"
-        keep.write_text(json.dumps(old, indent=1) + "\n")
-    cfg.update(square_length_m=cfg["nominal_square_mm"] / 1000, marker_length_m=cfg["nominal_marker_mm"] / 1000,
-               measured=False, squares_mm=None, thickness_mm=None)
+        if old.get("measured") and old.get("preset"):
+            (BOARDS / f"{old['preset']}.measured.json").write_text(json.dumps(old, indent=1) + "\n")
+            print(f"kept the measurement of {old['preset']} in boards/{old['preset']}.measured.json")
+        elif old.get("measured"):
+            (BOARDS / "unnamed.measured.json").write_text(json.dumps(old, indent=1) + "\n")
+            print("kept the old (unnamed) measured board in boards/unnamed.measured.json")
+    saved = BOARDS / f"{name}.measured.json"
+    if saved.exists():
+        cfg = json.loads(saved.read_text())
+        print(f"restored the earlier measurement of {name} (square {cfg['square_length_m'] * 1000:.3f} mm, "
+              f"thickness {cfg.get('thickness_mm')} mm)")
+    else:
+        cfg = json.loads((BOARDS / f"{name}.json").read_text())
+        cfg.update(square_length_m=cfg["nominal_square_mm"] / 1000, marker_length_m=cfg["nominal_marker_mm"] / 1000,
+                   measured=False, squares_mm=None, thickness_mm=None)
+        print(f"{name}: not measured yet: board_check.py --set-measured --squares-mm <all {cfg['squares_x']} squares> "
+              f"--thickness-mm <mm>")
+    cfg["preset"] = name
     dst.write_text(json.dumps(cfg, indent=1) + "\n")
-    print(f"active board: {name} -> {dst} (measured: false; the previous one saved in {keep if dst.exists() else '-'})")
-    print("Sessions remember their board (session/board.json): start a NEW --session for captures with this board.")
+    print(f"active board: {name} -> {dst}")
+    print("A session keeps its board (sessions/<s>/board.json): use a NEW --session for captures with this board.")
+
+
+def verify_pdf(pdf, cfg, dpi=100):
+    """Render the PDF (pdftoppm) and check it: every corner detected, the square size in mm. None if no pdftoppm."""
+    import shutil as _sh
+    import subprocess
+    import tempfile
+    if not _sh.which("pdftoppm"):
+        return None
+    tmp = Path(tempfile.mkdtemp())
+    subprocess.run(["pdftoppm", "-r", str(dpi), "-gray", str(pdf), str(tmp / "p")], check=True)
+    img = cv2.imread(str(next(tmp.glob("p*.pgm"))), 0)
+    _sh.rmtree(tmp)
+    d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, cfg["dictionary"]))
+    b = cv2.aruco.CharucoBoard((cfg["squares_x"], cfg["squares_y"]), cfg["nominal_square_mm"] / 1000,
+                               cfg["nominal_marker_mm"] / 1000, d)
+    b.setLegacyPattern(bool(cfg.get("legacy_pattern", False)))
+    corners, ids, _, _ = cv2.aruco.CharucoDetector(b).detectBoard(img)
+    n = 0 if ids is None else len(ids)
+    nmax = (cfg["squares_x"] - 1) * (cfg["squares_y"] - 1)
+    sq_mm = None
+    if n == nmax:
+        p = dict(zip(ids.ravel().tolist(), corners.reshape(-1, 2)))
+        nx = cfg["squares_x"] - 1                       # corners per row
+        span = np.linalg.norm(p[nx - 1] - p[0]) * 25.4 / dpi
+        sq_mm = span / (nx - 1)
+    return {"corners": n, "of": nmax, "square_mm": sq_mm}
 
 
 if __name__ == "__main__":

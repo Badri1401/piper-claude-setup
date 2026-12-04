@@ -112,7 +112,11 @@ On the table the external camera saw the 9x12 / 30 mm board ~150 px wide: marker
 0 corners; tuned detector parameters, 1.5-3x upscaling and CLAHE: still 0. Simulated (blur 1 px, noise, JPEG q80) the
 detection is reliable from ~27-30 px per marker. The 5x7 / 110 mm / DICT_4X4_50 board (A1, `board_print.py`) gives
 ~46 px there: 24/24 corners when composited into the real frame at the real board's place. Board presets and the print
-file are in `piper_rig/boards/`.
+file are in `piper_rig/boards/`. Alternative: 6x8 / 90 mm / 68 mm markers (35 corners, ~38 px: less margin, more
+corners). Both PDFs are checked by rendering them back (24/24 at 110.04 mm, 35/35 at 90.04 mm) and the whole synthetic
+calibration chain passes on both (`SELFTEST_BOARD=<preset> python piper_rig/selftest_calib.py`).
+Not yet known: how many corners the WRIST cameras see of a 550 x 770 mm board at hand-eye height (30-50 cm); a
+hand-eye capture needs >= 12. Check with `board_check.py --cam left_wrist` before step 7.
 
 ## Checklist for a new setup
 1. `lsusb -t`: hub, speed, and which ports the cameras and CAN adapters share.

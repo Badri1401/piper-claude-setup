@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ChArUco board: record the ruler measurement, check detection on a photo, or show corner ids live on a camera.
 
-  python piper_rig/board_check.py --set-measured --nine-squares-mm 270.0 --thickness-mm 5.0
+  python piper_rig/board_check.py --set-measured --squares-mm 550.0 --thickness-mm 5.0   # ALL squares along the short side
   python piper_rig/board_check.py --image piper_rig/board_photo.jpg          # corners found on a photo (no camera)
   python piper_rig/board_check.py --cam external                             # live corner ids (q quits)
 """
