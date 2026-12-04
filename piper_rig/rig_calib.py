@@ -392,8 +392,8 @@ def main():
     ap.add_argument("--passed", choices=["yes", "no"], help="gate: result")
     ap.add_argument("--evidence", help="gate: what you saw / log path")
     ap.add_argument("-o", "--out", help="claude: where to write rig.json (default: print)")
-    ap.add_argument("--claude-base", default=str(CLAUDE_DIR / "rig.example.json"),
-                    help="claude: file that supplies claude_piper's own software settings")
+    ap.add_argument("--claude-base", default=None,
+                    help="claude: file with claude_piper's own software settings (default: its rig.example.json if found)")
     ap.add_argument("--arm", choices=ARMS, default="right", help="dream: which arm DreamZero drives")
     a = ap.parse_args()
     if a.cmd == "selftest":
@@ -417,7 +417,13 @@ def main():
         sys.exit(1 if nf else 0)
     _need_ready(cal, a.cmd)
     if a.cmd == "claude":
-        txt = json.dumps(to_claude(cal, load(a.claude_base)), indent=1)
+        if a.claude_base:
+            base = load(a.claude_base)
+        elif CLAUDE_DIR is not None:
+            base = load(CLAUDE_DIR / "rig.example.json")
+        else:                                   # claude_piper not next to this folder: its rig.py DEFAULTS fill the rest
+            base = copy.deepcopy(EXAMPLE)
+        txt = json.dumps(to_claude(cal, base), indent=1)
         if a.out:
             Path(a.out).write_text(txt + "\n")
             print(f"wrote {a.out}")
