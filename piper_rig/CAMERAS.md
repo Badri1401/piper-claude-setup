@@ -107,16 +107,43 @@ Not tried, because not needed: 3200x1200 is 1600x1200 per eye (narrower view, si
   `fpsdisplaysink` need `sudo apt install gstreamer1.0-plugins-bad` (not installed). `.venv` OpenCV has FFmpeg, no
   GStreamer.
 
-## Board size for the external camera
-On the table the external camera saw the 9x12 / 30 mm board ~150 px wide: markers ~11 px (~1.6 px per marker cell),
-0 corners; tuned detector parameters, 1.5-3x upscaling and CLAHE: still 0. Simulated (blur 1 px, noise, JPEG q80) the
-detection is reliable from ~27-30 px per marker. The 5x7 / 110 mm / DICT_4X4_50 board (A1, `board_print.py`) gives
-~46 px there: 24/24 corners when composited into the real frame at the real board's place. Board presets and the print
-file are in `piper_rig/boards/`. Alternative: 6x8 / 90 mm / 68 mm markers (35 corners, ~38 px: less margin, more
-corners). Both PDFs are checked by rendering them back (24/24 at 110.04 mm, 35/35 at 90.04 mm) and the whole synthetic
-calibration chain passes on both (`SELFTEST_BOARD=<preset> python piper_rig/selftest_calib.py`).
-Not yet known: how many corners the WRIST cameras see of a 550 x 770 mm board at hand-eye height (30-50 cm); a
-hand-eye capture needs >= 12. Check with `board_check.py --cam left_wrist` before step 7.
+## Board size for the external camera: measured limits (2026-12-04)
+Marker size = SHORT side in px of the 1920x1200 eye (foreshortening shrinks one side; that side limits decoding).
+
+| Limit | px | Source |
+|---|---|---|
+| fail | < 14.4 | OpenCV default `minMarkerPerimeterRate` 0.03 x 1920 / 4: such markers are never even tried |
+| lower limit | 18 | >= 95 % of DICT_4X4 markers decode in simulation (blur 1 px, noise, JPEG q80); DICT_5X5 needs 20 |
+| target, worst marker | 27 | lower limit x 1.5 buffer |
+
+Measured on real frames (`board_scale.py`, scale error <= 4.6 % in its selftest):
+- External, 9x12 board flat on the robot base plane (270x360 mm footprint, centre px (947, 646)): **0.386 px/mm
+  (5th percentile) / 0.456 (median)** in the short direction. Its markers 8.5 / 10.0 px: **0/54 decoded, also with the
+  size floor switched off**: this camera does not decode DICT_5X5 at <= ~10-15 px.
+- Left wrist (ar0234), same board (distance not measured): with the floor off, 22/54 decode, the smallest at 8.1 px; with the
+  default floor only those >= 14.3 px (5). DICT_4X4 markers on a loose sheet: decoded at 28.5-29.7 px.
+- Not measured yet: the external camera's own 95 % size (simulation only), and the scale where a 550x770 board's FAR
+  edge lies (outside the 9x12 footprint).
+
+Calculation, with the scale cut by the 4.6 % tool error (0.386 / 1.046 = 0.369 px/mm):
+- 5x7 / 110 mm board (82 mm markers): 82 x 0.369 = **30.3 px >= 27 target, 1.68x the lower limit**.
+- 6x8 / 90 mm board (68 mm markers): 68 x 0.369 = **25.1 px < 27 target (1.39x)**: no full buffer. 5x7 is the pick.
+- Rule for the far edge: the 5x7 keeps its 1.5x buffer where `board_scale.py` reads (5th percentile)
+  **>= 0.345 px/mm** (= 27 / 82 x 1.046); the 6x8 needs >= 0.415. Lower than 0.345 there: put the board nearer the
+  camera, or make bigger markers (A0).
+- Upper limit: A1 paper fits at most 550 x 770 mm with margins (the 5x7 / 110 mm board); the board must also lie
+  fully inside the external view and the arms' reach (check in place), and each wrist camera must see >= 12 corners at
+  hand-eye height (`board_check.py --cam left_wrist`).
+
+Procedure before printing (the operator moves only the 9x12 board; no arm):
+1. `board_scale.py --cam external --sweep 60`: hold the 9x12 board facing the external camera and move it slowly
+   from ~30 cm to ~2 m: prints the real decode rate per marker size; the smallest size with >= 95 % = this camera's
+   lower limit for DICT_5X5. For DICT_4X4 multiply by 6/7 (a 4x4 marker is 6 cells wide, a 5x5 marker 7). If it is
+   above 18, use it (`--design-px`) and redo the calculation.
+2. Lay the 9x12 board flat where the FAR edge of the big board will be: `board_scale.py --cam external` (add
+   `--roi x,y,w,h` if a window grid is picked: check the red circles in the `_scale.jpg` it saves). Need >= 0.345.
+3. Same where the NEAR edge will be (it is always bigger; checks that the board is in view).
+4. After printing: `board_print.py charuco_5x7_110mm --use`, measure, then `board_check.py` on all three cameras.
 
 ## Checklist for a new setup
 1. `lsusb -t`: hub, speed, and which ports the cameras and CAN adapters share.
@@ -134,5 +161,7 @@ hand-eye capture needs >= 12. Check with `board_check.py --cam left_wrist` befor
 - `piper_rig/cam_modes.py`: every format x size, real size from JPEG SOF / H.264 SPS and a decode, fps, one frame each
   in `~/piper_rig_data/cam_modes/`.
 - `piper_rig/uvc_xu.py`: read-only dump of the vendor extension unit.
+- `piper_rig/board_scale.py`: px per mm at a board placement and the marker size it needs (from the 9x12 board, even
+  when its markers do not decode); `--sweep`: real decode rate per marker size.
 - `record_h264.py` (claude repo only): raw H.264 to disk with per-frame timestamps; `--verify`.
 - `runs/tools/cam_fps.py`, `runs/tools/gst_fps.py` (gitignored, not run): MJPEG bandwidth/decode split; NVDEC path.

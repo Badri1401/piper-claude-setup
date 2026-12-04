@@ -321,6 +321,23 @@ check("board_print --use: switch to 5x7 (not measured), back to 9x12 restores it
       _a1["squares_x"] == 5 and _a1["measured"] is False and _a1["preset"] == "charuco_5x7_110mm"
       and _a2["square_length_m"] == 0.0301 and _a2["thickness_mm"] == 4.5 and _a2["measured"] is True,
       f"after: {_a2['square_length_m']} m, {_a2['thickness_mm']} mm")
+import board_scale as _bsc  # noqa: E402
+_bc = dict(json.loads((cc.HERE / "boards" / "charuco_9x12_30mm.json").read_text()), square_length_m=0.03,
+           marker_length_m=0.022)
+_hi = cc.make_board(_bc).generateImage((9 * 300, 12 * 300), marginSize=0)
+_rg, _errs = np.random.default_rng(1), []
+for _k, _fy in ((0.3, 0.85), (0.5, 0.67), (0.8, 0.8), (1.2, 0.7)):     # px/mm, foreshortening: blob and corner paths
+    _im = cv2.resize(_hi, None, fx=_k * 0.1, fy=_k * 0.1 * _fy, interpolation=cv2.INTER_AREA)
+    _cv = np.full((1200, 1920), 120, np.uint8)
+    for _yy in range(20, 300, 24):                                        # a window-grid distractor
+        for _xx in range(100, 1800, 24):
+            _cv[_yy:_yy + 12, _xx:_xx + 12] = 40
+    _cv[1190 - _im.shape[0]:1190, 800:800 + _im.shape[1]] = _im
+    _cv = np.clip(cv2.GaussianBlur(_cv.astype(np.float32), (0, 0), 1.0) + _rg.normal(0, 3, _cv.shape), 0, 255)
+    _r = _bsc.measure(_cv.astype(np.uint8), _bc)
+    _errs.append(abs(_r["k_short"][1] / (_k * _fy) - 1) * 100 if "k_short" in _r else 999)
+check("board_scale: px/mm of a 9x12 board at 0.2-0.85 px/mm (beside a window grid) within 5 %",
+      max(_errs) < 5, "errors % " + str([round(e, 1) for e in _errs]))
 _vs = []
 for _name in ("charuco_5x7_110mm", "charuco_6x8_90mm"):
     _pdf = cc.HERE / "boards" / f"{_name}_A1.pdf"

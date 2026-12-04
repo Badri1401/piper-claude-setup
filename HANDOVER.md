@@ -9,6 +9,9 @@
   capture.py now refuses a corner id the board does not have. selftest_calib used the ACTIVE board (broke on a big board)
   and had a half-pixel render offset (1.6-1.95 mm PnP error on big boards, 0.01-0.02 mm after the fix): now runs on a
   preset (`SELFTEST_BOARD=`), 16/16 (9x12), 14/14 (5x7, 6x8). capture.py shows CAPTURED / REJECTED in the window.
+- `board_scale.py` (new): external at the base plane 0.386 px/mm (5th pct) -> 5x7 markers 30.3 px after the 4.6 %
+  tool error (target 27 = 18 x 1.5): 5x7 passes, 6x8 (25.1) does not. Far edge needs >= 0.345 px/mm: MEASURE (CAMERAS.md).
+  OpenCV's default floor rejects markers < 14.4 px on a 1920 eye. The big tags on the table: 0 decoded by all 4 OpenCV AprilTag families (bits outside the black ring: looks like tagStandard41h12, unverified; pupil-apriltags install was blocked).
 - Open: wrist cameras' view of a 550x770 board at hand-eye height (needs >= 12 corners); board.json 270/5 mm unconfirmed.
 
 # Handover update 2026-12-04 20:15: cameras at 3840x1200, H.264 recording
