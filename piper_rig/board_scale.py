@@ -17,6 +17,7 @@ in 27 synthetic cases (selftest). See piper_rig/CAMERAS.md, "Board size". Replac
 """
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -182,7 +183,7 @@ def _finish(res, g, bcfg, sq, short, long_, sq_mm, ratio, x0, y0):
                marker_short_px=(q(short, 5) * ratio, q(short, 50) * ratio, q(short, 95) * ratio),
                centre=(sq[:, :2].mean(0) + (x0, y0)).round().tolist())
     d = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, bcfg["dictionary"])),
-                                cv2.aruco.DetectorParameters())
+                                cc.detector_params())
     cs, ids, _ = d.detectMarkers(g)
     res["decoded"] = 0 if ids is None else len(ids)
     res["decoded_short_px"] = sorted(round(min(np.linalg.norm(q[0][i] - q[0][(i + 1) % 4]) for i in range(4)), 1)
@@ -267,7 +268,7 @@ def per_marker(gray, bcfg, board=None, margin=8):
     positions (for motion). The board's place comes from a homography fitted to the decoded marker corners and ChArUco
     corners (>= 3 markers needed); markers outside the image are not counted. None if the board cannot be placed."""
     board = board or cc.make_board(bcfg)
-    det = cv2.aruco.ArucoDetector(board.getDictionary(), cv2.aruco.DetectorParameters())   # pipeline defaults
+    det = cv2.aruco.ArucoDetector(board.getDictionary(), cc.detector_params())   # same decoder as the pipeline
     cs, ids, _ = det.detectMarkers(gray)
     if ids is None:
         return None
@@ -293,13 +294,135 @@ def per_marker(gray, bcfg, board=None, margin=8):
     return {"rows": rows, "pts": pts}
 
 
+def guided(cam, bcfg, a):
+    """On-screen guided sweep: for each target marker size the window says COME CLOSER / STEP BACK / HOLD STILL and
+    collects a.need still frames, then moves to the next size by itself. q = stop, s = skip this size."""
+    targets = [48, 42, 36, 32, 28, 24, 20, 17]
+    board = cc.make_board(bcfg)
+    out = cc.DATA / "board_scale"
+    out.mkdir(parents=True, exist_ok=True)
+    csv = out / f"guided_{a.cam}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+    frames = csv.with_suffix("")
+    frames.mkdir(exist_ok=True)
+    f = open(csv, "w")
+    f.write("step,target_px,frame,t_s,marker_id,short_px,decoded\n")
+    flog = open(csv.with_name(csv.stem + "_log.csv"), "w")             # every frame: what the screen said and why
+    flog.write("t_s,step,target_px,size_px,markers_in_view,speed_px_s,message\n")
+    last_screen = -9.0
+    win = "GUIDED SWEEP  (q = stop, s = skip this step)"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(win, 1440, 900)
+    allrows, prev, n, t0, quit_ = [], None, 0, time.time(), False
+    bar = cc.progress(len(targets), "guided")
+    for k, tgt in enumerate(targets):
+        got = 0
+        while got < a.need and not quit_:
+            img = cam.read()
+            t = time.time() - t0
+            g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            r = measure(g, bcfg)
+            size = r["marker_short_px"][1] if "k_short" in r else None
+            pm = per_marker(g, bcfg, board)                    # independent of measure(): works when it fails
+            # in view: markers FULLY inside the picture (board placed from its decoded markers); without >= 3 decoded
+            # markers only a whole-board blob count can tell (all 54 then count, at the measured size)
+            if pm is not None and pm["rows"]:
+                size = float(np.median([x[1] for x in pm["rows"]]))
+                n_in = len(pm["rows"])
+                if "centre" not in r:
+                    r["centre"] = np.mean([x for x in pm["pts"].values()], axis=0).tolist()
+            elif size is not None and r["source"].startswith("square blobs") and r["blobs"] >= r["expected"] - 2:
+                n_in = r["n_markers"]
+            else:
+                n_in = 0
+            whole = n_in >= a.min_in_view
+            pts = pm["pts"] if pm is not None else ({"c": np.array(r["centre"])} if size is not None else None)
+            speed = None
+            if pts is not None and prev is not None:
+                common = set(pts) & set(prev[1])
+                if common:
+                    speed = float(np.median([np.linalg.norm(pts[i] - prev[1][i]) for i in common])) / max(t - prev[0], 1e-3)
+            prev = (t, pts) if pts is not None else None
+            if size is None:
+                msg, col = "BOARD NOT FOUND - hold the whole board facing the camera", (0, 0, 255)
+            elif size > tgt * 1.15:
+                msg, col = "STEP BACK  (farther from the camera)", (0, 165, 255)
+            elif size < tgt * 0.85:
+                msg, col = "COME CLOSER  (towards the camera)", (0, 165, 255)
+            elif not whole:
+                msg, col = (f"ONLY {n_in} MARKERS FULLY IN VIEW (need {a.min_in_view}) - centre the board in the picture",
+                            (0, 0, 255))
+            elif speed is None or speed > a.still:
+                msg, col = ("HOLD STILL" + ("" if speed is None else f"  (moving {speed:.0f} px/s, need < {a.still:.0f})"),
+                            (0, 255, 255))
+            else:
+                if pm is not None:
+                    rows = pm["rows"]
+                else:                                   # < 3 decoded: whole board in view, all 54 at this size
+                    nd = r["decoded"]
+                    rows = [(-1, size, j < nd) for j in range(r["n_markers"])]
+                n += 1
+                cv2.imwrite(str(frames / f"s{k + 1}_f{n:04d}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                for mid, sp, d in rows:
+                    f.write(f"{k + 1},{tgt},{n},{t:.2f},{mid},{sp:.2f},{int(d)}\n")
+                    allrows.append((sp, d))
+                got += 1
+                msg, col = f"GOOD - KEEP HOLDING  {got}/{a.need}", (0, 220, 0)
+            v = cv2.resize(img, None, fx=0.5, fy=0.5)
+            cv2.rectangle(v, (0, 0), (v.shape[1], 150), (0, 0, 0), -1)
+            cv2.putText(v, f"STEP {k + 1}/{len(targets)}: markers {tgt} px", (15, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.3,
+                        (255, 255, 255), 3)
+            cv2.putText(v, msg, (15, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.05, col, 3)
+            cv2.putText(v, f"markers fully in view: {n_in}/{len(board.getIds())}", (v.shape[1] - 330, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                        (255, 255, 255), 2)
+            # gauge: 10..70 px, target band green, current size white line
+            gx0, gx1, gy = 15, v.shape[1] - 15, 128
+            px = lambda m: int(gx0 + (min(max(m, 10), 70) - 10) / 60 * (gx1 - gx0))
+            cv2.line(v, (gx0, gy), (gx1, gy), (90, 90, 90), 8)
+            cv2.line(v, (px(tgt * 0.85), gy), (px(tgt * 1.15), gy), (0, 200, 0), 14)
+            if size is not None:
+                cv2.line(v, (px(size), gy - 16), (px(size), gy + 16), (255, 255, 255), 4)
+                cv2.putText(v, f"now {size:.0f} px", (min(px(size) + 8, gx1 - 140), gy - 4), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.6, (255, 255, 255), 2)
+                cx, cy = (int(c / 2) for c in r["centre"])
+                cv2.circle(v, (cx, cy), 12, col, 3)
+            flog.write(f"{t:.2f},{k + 1},{tgt},{'' if size is None else round(size, 1)},{n_in},"
+                       f"{'' if speed is None else round(speed, 1)},{msg.split('  ')[0]}\n")
+            if t - last_screen >= 2:
+                last_screen = t
+                cv2.imwrite(str(frames / f"screen_t{t:06.1f}.jpg"), v)
+            cv2.imshow(win, v)
+            if os.environ.get("BOARD_SCALE_DUMP"):                 # test: save what the operator sees
+                cv2.imwrite(os.environ["BOARD_SCALE_DUMP"], v)
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("q") or (a.max_s and time.time() - t0 > a.max_s):
+                quit_ = True
+            elif key == ord("s"):
+                break
+        bar.done = k + 1
+        bar.set_note(f"step {k + 1}: {got} frames")
+        if quit_:
+            break
+    bar.close()
+    f.close()
+    flog.close()
+    cv2.destroyAllWindows()
+    print(f"per-marker samples: {csv}; per-frame log: {csv.stem}_log.csv; frames + screens: {frames}")
+    report_sweep(allrows, bcfg, a)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cam", choices=cc.CAMS)
     ap.add_argument("--image")
     ap.add_argument("--roi", help="x,y,w,h (eye pixels): search the board only there")
     ap.add_argument("--sweep", type=float, default=0, help="seconds of live sampling (move the board near -> far)")
-    ap.add_argument("--still", type=float, default=30.0, help="sweep: use frames where the board moves < this px/s")
+    ap.add_argument("--guided", action="store_true", help="on-screen guided sweep (COME CLOSER / STEP BACK / HOLD)")
+    ap.add_argument("--max-s", type=float, default=0, help="guided: stop after this many seconds (0 = no limit)")
+    ap.add_argument("--preset", help="board preset in boards/ (default charuco_9x12_30mm)")
+    ap.add_argument("--min-in-view", type=int, default=None, help="guided: markers fully in the picture to count a frame")
+    ap.add_argument("--need", type=int, default=8, help="guided: still frames per step")
+    ap.add_argument("--exposure", type=float, default=0, help="manual exposure (camera units, e.g. 140); 0 = auto")
+    ap.add_argument("--still", type=float, default=60.0, help="frames where the board moves < this px/s (60 px/s x 14 ms exposure = 0.85 px blur)")
     ap.add_argument("--no-show", dest="show", action="store_false", help="sweep without a window")
     ap.add_argument("--fail-below-px", type=float, default=LIM["fail_below_px"])
     ap.add_argument("--design-px", type=float, default=LIM["design_px"])
@@ -307,11 +430,14 @@ def main():
     a = ap.parse_args()
     roi = tuple(int(v) for v in a.roi.split(",")) if a.roi else None
     lim = {"fail_below_px": a.fail_below_px, "design_px": a.design_px, "buffer": a.buffer}
-    p = json.loads((HERE / "boards" / "charuco_9x12_30mm.json").read_text())
+    name = a.preset or "charuco_9x12_30mm"
+    p = json.loads((HERE / "boards" / f"{name}.json").read_text())
     bcfg = cc.load_board_cfg(require_measured=False)
-    if bcfg.get("preset", "charuco_9x12_30mm") != "charuco_9x12_30mm":
+    if bcfg.get("preset", "charuco_9x12_30mm") != name:
         bcfg = dict(p, square_length_m=p["nominal_square_mm"] / 1000, marker_length_m=p["nominal_marker_mm"] / 1000)
-        print("note: the active board is not the 9x12; using the 9x12 preset at its printed size")
+        print(f"board: preset {name} at its printed size ({p['squares_x']}x{p['squares_y']}, {p['dictionary']})")
+    if a.min_in_view is None:
+        a.min_in_view = max(6, int(0.4 * len(cc.make_board(bcfg).getIds())))
     if a.image:
         img = cv2.imread(a.image)
         ann = Path(a.image).with_name(Path(a.image).stem + "_scale.jpg")
@@ -322,8 +448,17 @@ def main():
         ap.error("--cam or --image")
     cal = cc.load_calib()
     cam = cc.Cam(cal["cameras"][a.cam]["device"], cal["cameras"][a.cam]["stream"])
+    if a.exposure:
+        # manual exposure (V4L2: auto_exposure 1 = manual, 0 = auto); auto clips the white board (17 % at 255 on
+        # 2026-12-04), which washes out single black cells. Set back to auto in `finally`.
+        cam.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)
+        cam.cap.set(cv2.CAP_PROP_EXPOSURE, a.exposure)
+        print(f"manual exposure {cam.cap.get(cv2.CAP_PROP_EXPOSURE):.0f} (auto again when done)")
     try:
         time.sleep(1.0)
+        if a.guided:
+            guided(cam, bcfg, a)
+            return
         if not a.sweep:
             img = cam.read()
             out = cc.DATA / "board_scale"
@@ -386,6 +521,8 @@ def main():
         print(f"per-marker samples: {csv}; every frame: {frames}")
         report_sweep(allrows, bcfg, a)
     finally:
+        if a.exposure:
+            cam.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0)
         cam.close()
 
 

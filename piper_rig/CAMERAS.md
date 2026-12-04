@@ -171,6 +171,27 @@ farther out on the table; frames `m_*.png`):
   was divided by all 54 markers (and the corner path claimed "whole board"). Fixed: the sweep now counts per marker,
   only markers fully inside the image (board placed by a homography from >= 3 decoded markers), only frames where
   the board moves < 30 px/s, and saves every frame. Re-run needed.
+- Sweep 22:00 (per marker, valid: `sweep_external_20261204_220026.csv`, 12 582 marker observations, still frames,
+  fully in view): DICT_5X5 decode only 50 % at 30-32 px, 77 % at 38-40, 89 % at 46-50: NEVER 95 %. Cause, from the
+  frames: (1) the same markers fail every time (ids 33, 53, 35, 48, 30: ~90 %) and those are the ones with single black
+  cells between white ones; rectified, the white cells have bled over them. (2) Auto exposure CLIPS the white board:
+  p99 255, 17 % of board pixels at 255 (manual exposure 140: p99 165, 0 % clipped). (3) Edges are 2.3-2.7 px wide at
+  every distance (table 2.3): fixed optics/processing blur, not defocus.
+  Camera controls (OpenCV V4L2): auto_exposure 0 = auto (default), 1 = manual; exposure 140 in manual mode gives a
+  mean of 50 (auto: 108: auto also raises gain). `board_scale.py --exposure 140` sets manual and back to auto at the end.
+- **Decoder settings (the main fix, 2026-12-04 22:20).** Guided sweep 22:16 (`guided_external_20261204_221638`, 8 steps
+  48 -> 17 px, all completed, manual exposure 140). Rectified markers: the camera renders white cells as rounded blobs
+  (soft image), so OpenCV's default bit reading (whole cell incl. its mushy border) fails. `calib_core.detector_params()`
+  now reads only the middle of each cell (`perspectiveRemoveIgnoredMarginPerCell` 0.4, `perspectiveRemovePixelPerCell`
+  10) and allows the dictionary's full error correction (`errorCorrectionRate` 1.0). ChArUco corners found, 9x12
+  board (DICT_5X5), same 59 frames: default 5 % (20-26 px), 8 % (26-32), 7 % (32-38), 40-45 % (38-56) -> tuned 33 %,
+  71 %, 77 %, 97-98 %. Wrong corners: **0 of 2543** more than 1/4 square off the midpoint of their grid neighbours
+  (median 0.012, 95th 0.023 square). (A whole-board homography flagged 21: lens distortion, not wrong corners.)
+- Auto vs manual exposure, tuned decoder, corners found / 88: AUTO (sweep 22:00 frames) 20-26 px 35 %, **26-32 px 87 %,
+  32-38 px 98 %**, 38-56 px 97-99 %; MANUAL 140: 30 %, 70 %, 78 %, 97-98 %. **Keep auto exposure.**
+- 4x4 not measured yet (all numbers above are DICT_5X5): `boards/charuco_5x7_38mm_test_A4.pdf` = the table boards'
+  layout and dictionary on A4 (38 mm squares, 28 mm markers; render-back 24/24 at 38.04 mm). Print at 100 %, then
+  `board_scale.py --cam external --guided --preset charuco_5x7_38mm_test`.
 - Big AprilTag: 0 decoded by OpenCV's four AprilTag families although it is ~100 px wide (so not a size problem):
   its family (bits outside the black ring) is not one OpenCV has. Not needed for ChArUco calibration.
 

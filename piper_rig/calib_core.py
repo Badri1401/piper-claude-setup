@@ -113,11 +113,24 @@ def board_corners(board):
     return np.asarray(board.getChessboardCorners(), float).reshape(-1, 3)
 
 
+def detector_params():
+    """Marker decoding tuned for these cameras (2026-12-04, piper_rig/CAMERAS.md "Decoder settings"): their image is soft
+    (edges 2.3-2.7 px wide) so cell borders are mush. Read only the middle of each cell (ignore 40 % margin), sample 10
+    px per cell, and accept up to the dictionary's full error correction. On 59 real frames of the 9x12 board this took
+    the ChArUco corners found at 26-38 px markers from 5-8 % to 71-77 % (38-56 px: 40-45 % -> 97-98 %), and 0 of 2543
+    corners were more than 1/4 square off the midpoint of their grid neighbours."""
+    p = cv2.aruco.DetectorParameters()
+    p.perspectiveRemoveIgnoredMarginPerCell = 0.4
+    p.perspectiveRemovePixelPerCell = 10
+    p.errorCorrectionRate = 1.0
+    return p
+
+
 def detect(gray, board, min_corners=6):
     """-> dict(ids[N], px[N,2]) sorted by id, or None. No camera model needed (local homographies)."""
     if gray.ndim == 3:
         gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
-    det = cv2.aruco.CharucoDetector(board)
+    det = cv2.aruco.CharucoDetector(board, cv2.aruco.CharucoParameters(), detector_params())
     cc, ci, _, _ = det.detectBoard(gray)
     if ci is None or len(ci) < min_corners:
         return None

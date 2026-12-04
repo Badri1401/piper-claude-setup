@@ -1,0 +1,10 @@
+{
+ "squares_x": 5,
+ "squares_y": 7,
+ "nominal_square_mm": 38,
+ "nominal_marker_mm": 28,
+ "dictionary": "DICT_4X4_50",
+ "legacy_pattern": false,
+ "paper": "A4",
+ "_note": "TEST board: same layout and dictionary as the 5x7 table boards, small enough for an office printer; for board_scale.py --guided --preset"
+}

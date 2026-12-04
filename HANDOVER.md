@@ -18,6 +18,11 @@
 - 22:05 profile far->near 0.285..0.361 px/mm: the printed 5x7/110 gives only 22.3 px at the far side (1.24x). New
   presets meeting 1.5x at the worst measured spot: 4x6/135 A1 (27.5 px, 15 corners), 5x7/140 A0 (28.6 px, 24 corners),
   both PDFs verified, selftest 15/15 each (selftest now keeps its external camera <= 1.9 m). Operator to choose.
+- 22:20 MAIN FIX: `calib_core.detector_params()` (read cell centres, 10 px/cell, error correction 1.0): ChArUco
+  corners at 26-38 px went from 5-8 % to 71-77 % (manual exp) / 87-98 % (auto exp), 0/2543 wrong corners. Keep AUTO
+  exposure. Default OpenCV decoding was unusable with these soft cameras. Next: print the A4 4x4 test board
+  (`charuco_5x7_38mm_test_A4.pdf`) and run `board_scale.py --guided --preset charuco_5x7_38mm_test` to get the real
+  4x4 curve, then pick the table board.
 - Open: wrist cameras' view of a 550x770 board at hand-eye height (needs >= 12 corners); board.json 270/5 mm unconfirmed.
 
 # Handover update 2026-12-04 20:15: cameras at 3840x1200, H.264 recording
