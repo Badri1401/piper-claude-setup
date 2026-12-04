@@ -30,9 +30,12 @@ ap.add_argument("--exclude", type=int, nargs="*", default=[], help="capture numb
 a = ap.parse_args()
 
 cal = cc.load_calib()
-bcfg = cc.load_board_cfg()
-board = cc.make_board(bcfg)
 sdir = cc.DATA / "sessions" / a.session
+_ses, _cur = cc.session_board(sdir), cc.load_board_cfg()
+# the board this session was captured with; the active board.json when it is the same board (it may carry a newer
+# thickness measurement)
+bcfg = _cur if _ses is None or all(_ses.get(k) == _cur.get(k) for k in cc.BOARD_KEYS) else _ses
+board = cc.make_board(bcfg)
 fails = []
 
 

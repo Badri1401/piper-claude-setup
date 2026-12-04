@@ -51,6 +51,15 @@ As `dream_sample/jetson/JETSON_STEPS.md` steps 3-6 (can-utils/ethtool, name port
 Expected: `ip -br link | grep can` shows `can_left` and `can_right` UP.
 
 ### 2. Board: measure and prepare (T2)
+**Two boards (2026-12-04).** The external camera is very wide-angle: on the table it cannot read the 9x12 / 30 mm board
+(markers ~11 px, 0 corners; simulation: needs ~27-30 px). Use:
+- 9x12 / 30 mm (`boards/charuco_9x12_30mm.json`): intrinsics (step 5) of the wrist cameras, and of the external camera
+  held within ~40 cm of it.
+- 5x7 / 110 mm, DICT_4X4_50 (`boards/charuco_5x7_110mm.json`): steps 6-10 (board on the table). Print
+  `boards/charuco_5x7_110mm_A1.pdf` on A1 at 100 %, mount flat on foam board, matte. Then
+  `$PY piper_rig/board_print.py charuco_5x7_110mm --use`, measure (`--squares-mm` = all 5 squares, about 550 mm), and
+  use a NEW `--session` (a session keeps its board in `sessions/<s>/board.json` and refuses another one).
+
 1. With a steel ruler, measure **9 squares along the short side** (label says 270.0 mm) and the **board thickness** (paper + backing).
 2. `$PY piper_rig/board_check.py --set-measured --nine-squares-mm 270.0 --thickness-mm 5.0` (your numbers).
    Expected: `board.json: square 30.000 mm, marker 22.000 mm, ...`. Refused if more than 5 % off 30 mm: re-measure.
@@ -69,7 +78,10 @@ $PY piper_rig/cam_probe.py --assign external=/dev/v4l/by-path/<...>-video-index0
 ```
 Expected: three lines `layout side_by_side`, then `updated ~/piper_rig_data/calibration.json`.
 Fail: `no frames` = camera busy (close other programs) or wrong node. A size other than 3840x1200 is recorded as it is
-(the eye crop follows it); paste it to Claude if unexpected. "Left/right wrist" = left/right ARM seen from behind the arms.
+(the eye crop follows it); paste it to Claude if unexpected. The size a camera REPORTS can be wrong: the SC233HGS
+units have the 1080/1200 modes swapped (ask 3840x1080 to get 3840x1200). `--assign` finds the mode that really gives
+3840x1200 and stores it as `stream.request`; every line must say 3840x1200. `$PY piper_rig/cam_modes.py` reads the
+real size of every mode from the stream itself. Details, frame rates, H.264 recording: `piper_rig/CAMERAS.md`. "Left/right wrist" = left/right ARM seen from behind the arms.
 
 ### 4. Arms, read-only (T2)
 ```bash

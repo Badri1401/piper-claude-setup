@@ -50,4 +50,4 @@ Logs: `runs/<time>/` (`moves.jsonl`, `calls.jsonl`, `attempts.jsonl`, the pictur
 ## Files
 `run_claude.py` loop and CLI · `bimanual.py` commands, briefing, execution · `rig.py` world frame, gripper geometry,
 safety limits · `rig.json` → generated from the calibration (`piper_rig/rig_calib.py claude -o rig.json`; `rig.example.json` is only the shape) · `hw.py` cameras and Piper X (pyAgxArm) · `anthropic_client.py`
-Claude API + cost · `hedge.py` resend slow calls · `test_claude.py`, `sdk_check.py`, `claude_check.py`, `check_rig.py`, `pose_check.py` checks.
+Claude API + cost · `hedge.py` resend slow calls · `test_claude.py`, `sdk_check.py`, `claude_check.py`, `check_rig.py`, `pose_check.py` checks. Hardware helpers (they MOVE hardware, no collision checks): `gripper.py open|close`, `ee_check.py` (jaws, optional 2 cm lift), `home.py` (enable + all joints to 0°), `joint_test.py` (each motor, then gripper).

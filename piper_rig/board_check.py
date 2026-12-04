@@ -14,24 +14,31 @@ import calib_core as cc
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--set-measured", action="store_true")
-ap.add_argument("--nine-squares-mm", type=float)
+ap.add_argument("--squares-mm", type=float, help="length of ALL squares along the short side (ruler)")
+ap.add_argument("--nine-squares-mm", type=float, help="old name, 9x12 board only")
 ap.add_argument("--thickness-mm", type=float)
 ap.add_argument("--image")
 ap.add_argument("--cam", choices=cc.CAMS)
 a = ap.parse_args()
 
 if a.set_measured:
-    if a.nine_squares_mm is None or a.thickness_mm is None:
-        ap.error("--set-measured needs --nine-squares-mm and --thickness-mm")
     cfg = json.loads(cc.BOARD_FILE.read_text())
-    sq = a.nine_squares_mm / 9 / 1000
-    if abs(sq - 0.030) > 0.0015:
-        raise SystemExit(f"9 squares = {a.nine_squares_mm} mm gives {sq * 1000:.2f} mm squares, more than 5 % off the "
-                         f"printed 30 mm: re-measure (or re-print at 100 %)")
-    cfg.update(measured=True, nine_squares_mm=a.nine_squares_mm, thickness_mm=a.thickness_mm,
-               square_length_m=round(sq, 6), marker_length_m=round(sq * 22 / 30, 6))
+    nx = int(cfg["squares_x"])
+    nom_sq, nom_mk = cfg.get("nominal_square_mm", 30.0), cfg.get("nominal_marker_mm", 22.0)
+    along = a.squares_mm if a.squares_mm is not None else (a.nine_squares_mm if nx == 9 else None)
+    if along is None or a.thickness_mm is None:
+        ap.error(f"--set-measured needs --squares-mm (all {nx} squares along the short side) and --thickness-mm")
+    sq = along / nx / 1000
+    if abs(sq * 1000 - nom_sq) > 0.05 * nom_sq:
+        raise SystemExit(f"{nx} squares = {along} mm gives {sq * 1000:.2f} mm squares, more than 5 % off the printed "
+                         f"{nom_sq} mm: re-measure (or re-print at 100 %)")
+    mk = sq * nom_mk / nom_sq
+    cfg.update(measured=True, squares_mm=along, thickness_mm=a.thickness_mm, square_length_m=round(sq, 6),
+               marker_length_m=round(mk, 6))
+    if nx == 9:
+        cfg["nine_squares_mm"] = along
     cc.BOARD_FILE.write_text(json.dumps(cfg, indent=1) + "\n")
-    print(f"board.json: square {sq * 1000:.3f} mm, marker {sq * 22 / 30 * 1000:.3f} mm, thickness {a.thickness_mm} mm")
+    print(f"board.json: square {sq * 1000:.3f} mm, marker {mk * 1000:.3f} mm, thickness {a.thickness_mm} mm")
     raise SystemExit(0)
 
 cfg = cc.load_board_cfg(require_measured=False)

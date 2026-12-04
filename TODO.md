@@ -8,6 +8,7 @@ You run every `sudo` and hardware command.
 - [x] A1 `.venv/bin/python test_claude.py` → `11/11 test groups passed` (2026-12-03)
 - [x] A2 `.venv/bin/python sdk_check.py` → `4/4 SDK checks passed` (2026-12-03)
 - [x] A3 Fresh clone + `bash jetson/setup.sh` → 11/11, 4/4, pose_check PASS in 10 s (2026-12-03, laptop x86_64, Python 3.10)
+- [x] A5 Jetson Orin NX (R36.5, Python 3.10.12): `bash jetson/setup.sh` → 11/11, 4/4, pose_check --fake PASS (2026-12-03, `runs/jetson_check/setup.log`)
 - [ ] A4 Make the repo private (your call): `gh repo edit Badri1401/piper-claude-setup --visibility private --accept-visibility-change-consequences`
 
 ## B. Claude API (no arms)
@@ -49,4 +50,37 @@ You run every `sudo` and hardware command.
 - V4 Gripper width feedback units (m) and `gripper_open_m` 0.07 vs the real Piper X stroke; `holding_min_m` 4 mm.
 - V6 Cameras: the calibration uses the full 1920x1200 left eye of each ORB; `hw.LiveCams` still asks for 640x480 and
   does not crop the side-by-side frame (`piper_rig/rig_calib.crop_eye` exists, not wired in). Check what Claude sees in D1.
+  When wiring it: ask `stream.request` (SC233HGS: 3840x1080 gives 3840x1200), as `calib_core.Cam` and dream-sample `hw.py` do.
 - V5 Seconds per Claude turn at high effort with three pictures (sets how long a task takes).
+
+## Open findings (2026-12-03, Jetson, one arm on `can1`); resolve before D and E
+- [x] F1 `hw.PiperX.pose()` can return a partial pose: unreceived fields read 0.0. Reproduced on virtual CAN (only 0x2a2
+  sent → z, roll, pitch, yaw = 0) and seen on the real arm. Done when: pose() waits for 0x2a2, 0x2a3 and 0x2a4, with a test. Fixed 2026-12-04: `t_partial_pose`, 12/12 on virtual CAN; re-read on both real arms, see below.
+- [ ] F2 The arm's wrist orientation changed during repeated read-only opens and held still in two idle listens. Cause
+  unknown. `can1` TX count rose by 5 in each of two such loops (open + `disconnect()`); those frames were not identified.
+  One `0x476` response (byte0 0x71) was seen. Afterwards: all joints 0.0°, control mode 1 (CAN), all six drivers enabled.
+- [ ] F3 `can1` motor 2 (J2) driver fault: overcurrent + driver_error + stall, not enabled; `arm_status` still reads 0.
+  J2 reads 2.8°, outside the SDK's 0..180°. Cause unknown. Done when: cause found, flags clear, all joints in limits.
+  Update: flags cleared after a power cycle; `home.py` then reached home on `can1` and, earlier, `can2` (all joints 0.0°,
+  6/6 enabled, no flags). The cause of the stall is still unknown, so F3 stays open.
+
+## Verification run 2026-12-04 (Jetson, both arms, nothing moved)
+- Offline: `test_claude.py` 12/12, `sdk_check.py` 4/4; fake runs of pose_check, ee_check, home, joint_test, gripper pass.
+- F1 on real arms: 10 opens each on `can1`, `can2`: first pose identical every time, no zero-filled reading.
+- F2: those opens plus `check_rig.py` added 0 TX frames and changed no joint (no `disconnect()` calls). Still open.
+- C1: `can1`, `can2` UP, not yet renamed `can_left` / `can_right`. Driver after each reboot:
+  `sudo insmod ~/piper_workspace/gs_usb_driver/gs_usb.ko`.
+- C2: both arms report a pose; only one dual camera found (`/dev/video0`, 3200x1200 side by side). Not met.
+- B: no key file. C3: no `rig.json`. D, E: not run.
+
+## Before calibration (C3) can start, checked 2026-12-04
+- [x] G0 runbook step 0: `selftest_calib.py` 11/11; `rig_calib.py selftest` 8/8 (1 SKIP, dream_sample/retarget.py).
+- [x] G1 OpenCV with windows in `.venv`: opencv-python 5.1.0.95 (QT5), requirements.txt switched off -headless; test window opened on :1, 12/12, 11/11, 8/8 (2026-12-04).
+- [ ] G2 C1: `can_left` / `can_right` up.
+- [x] G3 three cameras on USB (2026-12-04 18:50: two SC233HGS, one ar0234_mic listed; not yet probed).
+- [ ] G4 runbook step 2: board measured with a ruler and its thickness.
+- [x] G5 Cameras at 3840x1200 (2026-12-04 20:10): SC233HGS units have the 1080/1200 UVC modes swapped (ask 3840x1080
+  -> real 3840x1200; template match: 1080 = 1200 minus 60 rows top and bottom). `cam_probe --assign` stores
+  `stream.request`; `calib_core.Cam` opens all three at 1920x1200 per eye. `record_h264.py`: H.264 30.0 fps x3, real
+  3840x1200, every frame decodes (`runs/rec/20261204_200551`). Details: `piper_rig/CAMERAS.md`.
+  Unconfirmed: board.json says 270.0 mm / 5.0 mm, the runbook's example numbers: measured or copied?

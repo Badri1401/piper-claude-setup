@@ -1,0 +1,10 @@
+{
+ "_source": "The first board (label in board_photo.jpg): ChArUco 9x12, 30 mm squares, 22 mm markers, DICT_5X5_100, legacy=False. Fine for the wrist cameras and hand-held intrinsics (within ~40 cm of the external camera); too small for the external camera on the table.",
+ "squares_x": 9,
+ "squares_y": 12,
+ "nominal_square_mm": 30.0,
+ "nominal_marker_mm": 22.0,
+ "dictionary": "DICT_5X5_100",
+ "legacy_pattern": false,
+ "paper": "A3"
+}

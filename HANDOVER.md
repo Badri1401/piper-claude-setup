@@ -1,3 +1,70 @@
+# Handover update 2026-12-04 20:15: cameras at 3840x1200, H.264 recording
+- Tests: test_claude 13/13 (new `t_h264_record`), selftest_calib 13/13, rig_calib selftest 8/8; dream-sample test_all 19/19.
+- dream-sample pulled to `acf018a` (TODO.md conflict resolved: J1, J3 ticked; J2 unticked, bar now 19/19).
+- SC233HGS cameras (external 2.3, right_wrist 2.2) swap the 1080/1200 UVC modes: ask 3840x1080 to get 3840x1200.
+  `cam_probe --assign` now stores `stream.request`; `calib_core.Cam` and dream-sample `hw.py` ask it. Roles assigned:
+  external 2.3, left_wrist 2.1 (ar0234), right_wrist 2.2. All three verified 1920x1200 per eye through `Cam`.
+- `record_h264.py`: raw camera H.264 to `runs/rec/<time>/` (+ per-frame csv), 30.0 fps x3, 3.3 MB/s, no decode.
+- New: `piper_rig/CAMERAS.md` (all findings + new-setup checklist), `piper_rig/cam_modes.py`, `piper_rig/uvc_xu.py`
+  (read-only). piper_rig identical in both repos except `board.json` (270.0 / 5.0 mm = runbook example: confirm).
+- Camera commands were run by Claude at the user's explicit request (cameras only; arms untouched).
+- Next: confirm board numbers, then intrinsics x3 at 3840x1200 (runbook step 5).
+
+# Handover — Jetson bring-up, before camera calibration — 2026-12-04 19:30 (G1 done)
+**Start here.** Sections below this one are older history. Also read `TODO.md` and `CLAUDE.md`.
+Project folder moved 2026-12-04 to `~/piper-claude-setup` (was `~/Documents/piper-claude-setup`). Outside it: the CAN
+driver `~/piper_workspace/gs_usb_driver/gs_usb.ko`.
+
+## Goal
+Calibrate the cameras with `piper_rig/CALIBRATION_RUNBOOK.md`, then let Claude drive both Piper X arms.
+
+## Done so far (verified in this chat)
+- Pulled to `e78d3e6` (piper_rig, CLAUDE.md, HANDOVER.md); one `hw.py` conflict resolved, both sides kept.
+- Fixed: `hw.PiperX.pose()` returned zeros for CAN frames not yet received (test `t_partial_pose`; real arms: 10 equal reads).
+- New: `home.py` (enable + joints to 0°), `ee_check.py`, `gripper.py open|close`, `joint_test.py` (each motor + gripper).
+  `hw.py` gained `joints()`, `move_joints()`, `motor_faults()`.
+- Real arms: `can1` and `can2` both reached home; both grippers opened to 30 mm and closed.
+- NOT run on the arms: `joint_test.py`, `gripper.py`, `ee_check.py --up`, `home.py` after its move_to refactor.
+
+## Decisions and why
+- "Home" = all six joints 0° (the user's "straight" was read the same way; not confirmed).
+- `home.py` clamps goals to SDK joint limits: `move_j` clamps silently, and the arms rest slightly outside them.
+- The user asked Claude to run arm commands several times; CLAUDE.md still says the user runs hardware. Rule unchanged.
+
+## Key numbers (value — source)
+- test_claude 12/12, sdk_check 4/4, selftest_calib 11/11, rig_calib selftest 8/8 with 1 SKIP — runs 2026-12-04.
+- Home flange pose 97, 0, 217 mm in each base frame — CAN feedback. Gripper 30 mm read 28.6 early — ee_check.
+
+## State at 18:50 (Jetson booted 17:10)
+- `gs_usb` loaded; `can1`, `can2` DOWN. Their USB ports are now 1-2.4.3 and 1-2.4.2 (earlier 1-2.4 and 1-2.1), so
+  do NOT assume `can1`/`can2` are the same physical arms as before. Arm power / enable state: unknown (CAN down).
+- Three camera units listed (none probed or looked at since replug), by-path `...usb-0:2.1` ar0234_mic (video4),
+  `...usb-0:2.2` SC233HGS (video2), `...usb-0:2.3` SC233HGS (video0). Which is external / left / right: unknown.
+
+## Files and commands
+- Uncommitted: CLAUDE.md HANDOVER.md README.md TODO.md hw.py test_claude.py; untracked ee_check.py gripper.py
+  home.py joint_test.py. Pre-pull backup: `runs/backup_before_pull/`. Listen-only CAN tools: `runs/tools/state.py`,
+  `runs/tools/faults.py` (hard-coded can1/can2). `runs/` is gitignored.
+- CAN after reboot: `sudo insmod ~/piper_workspace/gs_usb_driver/gs_usb.ko` (skip if `lsmod` shows gs_usb), then
+  `sudo ip link set canX type can bitrate 1000000 && sudo ip link set canX up`.
+- Tests: `.venv/bin/python test_claude.py`, `.venv/bin/python piper_rig/selftest_calib.py`.
+
+## Open problems
+- G1 done 19:30: `.venv` now has `opencv-python==5.1.0.95` (QT5 GUI); `requirements.txt` says `opencv-python>=4.8`
+  (was -headless). Test window opened on DISPLAY :1; 12/12, 11/11, 8/8 after. Fresh `setup.sh` with it not re-run.
+- Board not measured (`piper_rig/board.json` `measured: false`). No `rig.json`. No API key file. Repo privacy (A4) unchecked.
+- F2 unexplained wrist movement during read-only opens; F3 `can1` J2 stall/overcurrent, cause unknown (TODO).
+- The jog in `capture.py --move` does not check motor driver faults.
+- `hw.LiveCams` reads 640x480 without the eye crop (TODO V6).
+- Local `dream-sample` was 7 commits behind; its GitHub `piper_rig/` matched this repo's.
+
+## Exact next step
+1. Bring CAN up; `.venv/bin/python gripper.py open --can can1 --width 30` to see which arm is `can1`; rename to
+   `can_left` / `can_right` (`sudo ip link set can1 down && sudo ip link set can1 name can_left && sudo ip link set can_left up`).
+2. `.venv/bin/python piper_rig/cam_probe.py` (runbook expects 3840x1200), assign roles; measure the board (step 2).
+
+---
+
 # HANDOVER: claude_piper (Claude Opus 5.5 on the bimanual Piper X), 2026-12-03
 
 ## Update 2026-12-04: shared rig calibration `piper_rig/` (same folder in dream-sample and piper-claude-setup)

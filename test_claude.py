@@ -15,6 +15,7 @@
 """
 import json
 import runpy
+import struct
 import sys
 import tempfile
 import time
@@ -284,8 +285,87 @@ def t_sdk_mock():
     assert abs(att["usage"]["cost_usd"] - 2 * (2000 * 4 + 500 * 0.2 + 100 * 20) / 1e6) < 1e-9, att["usage"]
 
 
+def t_partial_pose():
+    import can
+    tx = can.Bus(interface="virtual", channel="pcs_partial")
+    arm = hw.PiperX(channel="pcs_partial", interface="virtual")
+
+    def feed(ids):
+        for _ in range(10):
+            for i in ids:
+                tx.send(can.Message(arbitration_id=i, data=struct.pack(">ii", 50000, 40000), is_extended_id=False))
+            time.sleep(0.01)
+    try:
+        feed([0x2A2])                   # x, y only: must not come back as a pose with zeros in it
+        try:
+            raise AssertionError(f"partial pose returned: {arm.pose()}")
+        except RuntimeError as e:
+            assert "no flange pose feedback" in str(e), e
+        feed([0x2A3, 0x2A4])
+        p = arm.pose()
+        assert np.allclose(p[:3], [0.05, 0.04, 0.05]) and np.all(p[3:] != 0), p
+        feed([0x2A5])                   # joints 1, 2 only
+        try:
+            raise AssertionError(f"partial joints returned: {arm.joints()}")
+        except RuntimeError as e:
+            assert "no joint angle feedback" in str(e), e
+        feed([0x2A6, 0x2A7])
+        assert np.allclose(np.rad2deg(arm.joints()), [50, 40] * 3), arm.joints()
+        for _ in range(10):             # driver feedback 0x261-0x266, byte 5 = flags; motor 2: overcurrent + stall
+            for j in range(1, 7):
+                d = bytes([0, 200, 0, 25, 25, 0x84 if j == 2 else 0x40, 0, 0])
+                tx.send(can.Message(arbitration_id=0x260 + j, data=d, is_extended_id=False))
+            time.sleep(0.01)
+        assert arm.motor_faults() == {2: ["driver_overcurrent", "stall_status"]}, arm.motor_faults()
+    finally:
+        arm.r.disconnect()
+        tx.shutdown()
+
+
+def t_h264_record():
+    """record_h264: NAL parsing, and --verify decodes a byte stream and compares it with the csv row count."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    import record_h264 as rh
+    assert rh.nal_types(b"\x00\x00\x00\x01\x67ab\x00\x00\x01\x68c\x00\x00\x01\x65d") == [7, 8, 5]
+    assert rh.nal_types(b"") == [] and rh.nal_types(b"\x00\x00\x01") == []
+    cal = tempfile.mkdtemp() + "/calibration.json"      # SC233HGS quirk: ask 3840x1080 to get 3840x1200
+    json.dump({"cameras": {
+        "external": {"device": "/dev/a", "stream": {"width": 3840, "height": 1200, "request": [3840, 1080]}},
+        "left_wrist": {"device": "/dev/b", "stream": {"width": 3840, "height": 1200, "request": [3840, 1200]}},
+        "right_wrist": {"device": "/dev/c", "stream": {"width": 3840, "height": 1200}}}}, open(cal, "w"))
+    old, rh.CALIB = rh.CALIB, cal
+    try:
+        assert rh.default_devices((3840, 1200)) == {"external": ("/dev/a", (3840, 1080)),
+                                                    "left_wrist": ("/dev/b", (3840, 1200)),
+                                                    "right_wrist": ("/dev/c", (3840, 1200))}
+        assert rh.default_devices((3200, 1200))["external"] == ("/dev/a", (3200, 1200))   # other size: no remap
+    finally:
+        rh.CALIB = old
+    if not shutil.which("gst-launch-1.0"):
+        return
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "cam.h264")
+    r = subprocess.run(["gst-launch-1.0", "-q", "videotestsrc", "num-buffers=30", "!",
+                        "video/x-raw,width=320,height=240,framerate=30/1", "!", "x264enc", "key-int-max=10", "!",
+                        "video/x-h264,stream-format=byte-stream,alignment=au", "!", "filesink", f"location={path}"],
+                       capture_output=True, timeout=60)
+    if r.returncode != 0:              # no x264enc on this machine: the parser check above still ran
+        return
+    data = open(path, "rb").read()
+    assert {7, 8, 5} <= set(rh.nal_types(data)), rh.nal_types(data)[:10]
+    open(os.path.join(d, "cam.csv"), "w").write("frame,wall_time_s,v4l2_ts_ms,bytes,nal_types\n" + "x\n" * 30)
+    assert rh.verify(d) == 0
+    open(os.path.join(d, "cam.csv"), "w").write("frame,wall_time_s,v4l2_ts_ms,bytes,nal_types\n" + "x\n" * 60)
+    assert rh.verify(d) == 1           # half the written frames missing -> FAIL
+    shutil.rmtree(d)
+
+
 TESTS = [t_selfchecks, t_frames, t_safety, t_faults, t_gripper_home_args, t_confirm, t_loop_done, t_loop_caps,
-         t_loop_api, t_loop_operator_stop, t_sdk_mock]
+         t_loop_api, t_loop_operator_stop, t_sdk_mock,
+         t_partial_pose, t_h264_record]
 
 if __name__ == "__main__":
     ok, t0 = 0, time.time()

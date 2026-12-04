@@ -48,6 +48,7 @@ bcfg = cc.load_board_cfg()
 board = cc.make_board(bcfg)
 NMAX = (bcfg["squares_x"] - 1) * (bcfg["squares_y"] - 1)
 out = cc.session_dir(a.session)
+cc.session_board(out, bcfg)                    # the session remembers its board; another board -> refused
 tag = f"{a.mode}_{a.cam or a.arm}"
 log = out / f"{tag}.jsonl"
 imgdir = out / tag
@@ -72,6 +73,23 @@ if a.mode != "intrinsics":
         jog = cc.Jog(arm, a.speed, a.box_cm / 100, z_floor_drop_m=a.box_cm / 100)
 
 msg = "SPACE capture, x delete last, q finish" + ("" if jog is None else " | " + jog.HELP)
+banner = ["", (0, 0, 0), 0.0]          # text, colour, show until (on-screen answer to every key press)
+
+
+def say(text, ok):
+    """Print AND show it in the window for 2.5 s (the terminal may not be visible)."""
+    print(text, flush=True)
+    banner[:] = [text, (0, 200, 0) if ok else (0, 0, 255), time.time() + 2.5]
+
+
+def show(frame):
+    if time.time() < banner[2]:
+        h, w = frame.shape[:2]
+        (tw, th), _ = cv2.getTextSize(banner[0], cv2.FONT_HERSHEY_SIMPLEX, 1.1, 3)
+        x0, y0 = max(10, (w - tw) // 2), h - 40
+        cv2.rectangle(frame, (x0 - 15, y0 - th - 20), (x0 + tw + 15, y0 + 20), banner[1], -1)
+        cv2.putText(frame, banner[0], (x0, y0), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 3)
+    return frame
 try:
     while True:
         img = cams[view_cam].read()
@@ -85,8 +103,11 @@ try:
             R0 = cc.T_pose(rows[0]["pose"])[:3, :3]
             rr = max(cc.rot_deg(R0.T @ cc.T_pose(r["pose"])[:3, :3]) for r in rows)
             extra += f"  rotation range {rr:.0f} deg (want > 40)"
-        txt = f"{tag}: {len(rows)} captures | {n}/{NMAX} corners{extra}\n{(jog.msg if jog else msg)[:110]}"
-        cv2.imshow(tag, cv2.resize(cc.draw(img, det, txt), None, fx=0.6, fy=0.6))
+        hint = "" if n >= a.min_corners else (f"\nboard NOT detected ({n} < {a.min_corners} corners): bring it closer, "
+                                                "less glare, hold still")
+        txt = f"{tag}: {len(rows)} captures | {n}/{NMAX} corners{extra}\n{(jog.msg if jog else msg)[:110]}{hint}"
+        col = (0, 255, 0) if n >= a.min_corners else (0, 0, 255)
+        cv2.imshow(tag, show(cv2.resize(cc.draw(img, det, txt, col), None, fx=0.6, fy=0.6)))
         k = cv2.waitKey(30) & 0xFF
         ch = chr(k) if k < 255 else ""
         if ch == "q":
@@ -94,7 +115,7 @@ try:
         if ch == "x" and rows:
             rows.pop()
             log.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            print(f"deleted capture {len(rows)}")
+            say(f"deleted capture #{len(rows)}  ({len(rows)} left)", True)
             continue
         if jog is not None and ch == "c" and a.mode == "pivot":
             arm.move(arm.pose(), 0.0)                          # close the gripper (hw.PiperX.move: width 0)
@@ -109,19 +130,19 @@ try:
         if arm is not None:
             pose = cc.still_pose(arm)
             if pose is None:
-                print("REJECTED: the arm moved during the capture (let go / wait)")
+                say("REJECTED: the arm moved during the capture (let go / wait)", False)
                 continue
             rec["pose"] = [float(v) for v in pose]
         if a.mode != "pivot":
             img = cams[view_cam].read()
             det = cc.detect(img, board)
             if det is None or len(det["ids"]) < a.min_corners:
-                print(f"REJECTED: {0 if det is None else len(det['ids'])} corners (< {a.min_corners})")
+                say(f"REJECTED: {0 if det is None else len(det['ids'])} corners (need >= {a.min_corners})", False)
                 continue
             if a.mode == "handeye":
                 _, rms = cc.board_pose(det, board, K, D)
                 if rms > a.max_rms_px:
-                    print(f"REJECTED: PnP rms {rms:.2f} px > {a.max_rms_px} (blur / glare / board not flat)")
+                    say(f"REJECTED: PnP rms {rms:.2f} px > {a.max_rms_px} (blur / glare / not flat)", False)
                     continue
                 rec["pnp_rms_px"] = rms
             rec[view_cam] = {"ids": det["ids"].tolist(), "px": det["px"].round(3).tolist(), "size": list(img.shape[1::-1])}
@@ -137,7 +158,8 @@ try:
         rows.append(rec)
         with open(log, "a") as f:
             f.write(json.dumps(rec) + "\n")
-        print(f"CAPTURED #{rec['i']}" + (f"  corners {len(rec[view_cam]['ids'])}" if view_cam in rec else ""))
+        say(f"CAPTURED #{rec['i']}" + (f"  corners {len(rec[view_cam]['ids'])}" if view_cam in rec else "") +
+            f"  ({len(rows)} total)", True)
 finally:
     for c in cams.values():
         c.close()

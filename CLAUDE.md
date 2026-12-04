@@ -9,4 +9,10 @@
 - Before saying "done", a short `brutal-review` pass. At session end update `HANDOVER.md` and tick `TODO.md`.
 - Use this folder's `.venv` (`bash jetson/setup.sh`), not `../.venv`.
 - Do not loosen the safety limits in `rig.py` / `rig.json` (box, keep-apart, table heights, step size) without asking.
-- After any code change: `.venv/bin/python test_claude.py` must say 11/11 (or more) before committing.
+- After any code change: `.venv/bin/python test_claude.py` must say 12/12 (or more) before committing.
+- Jetson, after every reboot: `sudo insmod ~/piper_workspace/gs_usb_driver/gs_usb.ko` (kernel has no `gs_usb`), then CAN up.
+- `home.py`, `joint_test.py`, `ee_check.py`, `gripper.py` move real hardware with NO table or collision checks.
+  Check motor faults, not only `arm_status` (it read 0 while `can1` J2 had faulted: TODO F3).
+- GitHub: `origin` is SSH (`~/.ssh/id_ed25519_github`). Cron runs `jetson/autopush.sh` every 30 min while the Jetson is on:
+  skips if nothing changed, commits (`auto: snapshot …`) only if `test_claude.py` passes, then pushes; never forces.
+  Log: `runs/autopush.log`. Check it with `crontab -l`. Push failed = remote has new commits: `git pull --rebase` by hand.

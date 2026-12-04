@@ -1,0 +1,10 @@
+{
+ "_source": "Big board for the external camera (2026-12-04): on the table the 9x12/30 mm board gave ~11 px markers there (0 corners). Simulation of this rig: reliable from ~27-30 px; this board gives ~46 px. board_print.py makes the PDF.",
+ "squares_x": 5,
+ "squares_y": 7,
+ "nominal_square_mm": 110.0,
+ "nominal_marker_mm": 82.0,
+ "dictionary": "DICT_4X4_50",
+ "legacy_pattern": false,
+ "paper": "A1"
+}

@@ -149,6 +149,17 @@ class FakeArm:
     # used by bimanual.py (claude_piper)
     fake_object_m = None    # tests: width of an object between the jaws (closing stops there)
     fault = 0               # tests: arm_status code reported after the next move_pose
+    _joints = np.zeros(6)
+
+    def joints(self):
+        return self._joints.copy()
+
+    def motor_faults(self):
+        return {}
+
+    def move_joints(self, joints):
+        self._joints = np.array(joints, float)
+        self.sent += 1
 
     def move_pose(self, pose):
         self._pose = np.array(pose, float)
@@ -189,7 +200,13 @@ class PiperX:
         raise RuntimeError(f"{self.channel}: no {what} feedback within {timeout:.0f}s (arm powered? CAN bitrate 1M?)")
 
     def pose(self):
-        return np.array(self._wait(self.r.get_flange_pose, "flange pose"), float)
+        # The pose arrives in three CAN frames and the SDK reports 0.0 for any not seen yet: wait for all three.
+        def complete():
+            parts = ("end_pose_xy", "end_pose_zrx", "end_pose_ryrz")
+            if any(getattr(self.r._parser, p, None) is None for p in parts):
+                return None
+            return self.r.get_flange_pose()
+        return np.array(self._wait(complete, "flange pose"), float)
 
     def gripper_width(self):
         try:
@@ -210,6 +227,29 @@ class PiperX:
         self.r.move_p([float(v) for v in pose])
         if width is not None:
             self.g.move_gripper_m(float(width), float(force))
+
+    def joints(self):
+        """Six joint angles, rad. Like pose(): wait for all three CAN frames, never return 0.0 for an unseen one."""
+        def complete():
+            if any(getattr(self.r._parser, p, None) is None for p in ("joint_12", "joint_34", "joint_56")):
+                return None
+            return self.r.get_joint_angles()
+        return np.array(self._wait(complete, "joint angle"), float)
+
+    def motor_faults(self):
+        """{joint: [flag names]} from the drivers' own status. arm_status can read 0 while a driver has faulted."""
+        names = ("voltage_too_low", "motor_overheating", "driver_overcurrent", "driver_overheating",
+                 "collision_status", "driver_error_status", "stall_status")
+        out = {}
+        for j in range(1, 7):
+            s = self._wait(lambda: self.r.get_driver_states(j), f"motor {j} driver").foc_status
+            bad = [n for n in names if getattr(s, n)]
+            if bad:
+                out[j] = bad
+        return out
+
+    def move_joints(self, joints):
+        self.r.move_j([float(v) for v in joints])     # the SDK clamps targets to its joint limits
 
     # used by bimanual.py (claude_piper)
     def move_pose(self, pose):

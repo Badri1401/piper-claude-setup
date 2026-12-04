@@ -25,6 +25,7 @@ DATA = Path(os.environ.get("PIPER_RIG_DATA", "~/piper_rig_data")).expanduser()
 CALIB = Path(os.environ.get("PIPER_RIG_CALIB", str(DATA / "calibration.json"))).expanduser()
 ARMS = ("left", "right")
 CAMS = ("external", "left_wrist", "right_wrist")
+UVC_SIZES = ((3840, 1200), (3840, 1080), (3200, 1200))   # what the ORB units advertise (CAMERAS.md)
 
 
 # ------------------------------------------------------------------------------------------------------- SE(3)
@@ -94,8 +95,9 @@ def T_spread(Ts, ref=None):
 def load_board_cfg(require_measured=True):
     cfg = json.loads(BOARD_FILE.read_text())
     if require_measured and not cfg.get("measured"):
-        sys.exit("board.json: the printed board is not measured yet. Measure 9 squares and the thickness, then run\n"
-                 "  python piper_rig/board_check.py --set-measured --nine-squares-mm <mm> --thickness-mm <mm>")
+        sys.exit(f"board.json: the printed board is not measured yet. Measure all {cfg['squares_x']} squares along the short "
+                 "side and the thickness, then run\n"
+                 "  python piper_rig/board_check.py --set-measured --squares-mm <mm> --thickness-mm <mm>")
     return cfg
 
 
@@ -168,8 +170,9 @@ class Cam:
         src = int(device) if str(device).isdigit() else device
         self.cap = cv2.VideoCapture(src, cv2.CAP_V4L2)
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, stream["width"])
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, stream["height"])
+        rw, rh = stream.get("request") or (stream["width"], stream["height"])   # SC233HGS: ask 1080 to get 1200
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, rw)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, rh)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open camera {device}")
@@ -324,6 +327,26 @@ def session_dir(name):
     d = DATA / "sessions" / name
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+BOARD_KEYS = ("squares_x", "squares_y", "square_length_m", "marker_length_m", "dictionary", "legacy_pattern")
+
+
+def session_board(sdir, cfg=None):
+    """A session keeps the board it was captured with (sdir/board.json). With cfg (capture): write it the first time,
+    refuse a different board later. Without cfg (solve): return the session's board, or None for old sessions."""
+    f = Path(sdir) / "board.json"
+    old = json.loads(f.read_text()) if f.exists() else None
+    if cfg is None:
+        return old
+    if old is None:
+        f.write_text(json.dumps(cfg, indent=1) + "\n")
+        return cfg
+    diff = [k for k in BOARD_KEYS if old.get(k) != cfg.get(k)]
+    if diff:
+        sys.exit(f"session {Path(sdir).name} was captured with another board ({', '.join(f'{k} {old.get(k)} -> {cfg.get(k)}' for k in diff)}):"
+                 f" use a new --session for this board")
+    return old
 
 
 def progress(total, label):

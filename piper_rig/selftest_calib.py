@@ -244,6 +244,50 @@ if okc and chk.returncode == 0:
                         env=env, capture_output=True, text=True)
     check("end to end: claude rig.json generated", cl.returncode == 0 and (tmp / "rig.json").exists(), cl.stderr[-200:])
 bar.step(note="end to end")
+
+# 12. cam_modes: picture size read from inside the stream (the SC233HGS says 1200 rows over USB, sends 1080)
+import cam_modes as cmo  # noqa: E402
+sc = cmo.h264_sps_size(bytes.fromhex("674d0032963540780113f2cdc040405000005dc00015f90840"))   # SC233HGS, 2026-12-04
+ar = cmo.h264_sps_size(bytes.fromhex("674d003296354078012f4dc040405000005dc00015f90840"))     # ar0234, 2026-12-04
+_, jp = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))
+okm = ((sc["width"], sc["height"], sc["coded"]) == (3840, 1080, (3840, 1088)) and (ar["width"], ar["height"]) == (3840, 1200)
+       and cmo.jpeg_size(jp.tobytes()) == (64, 48) and cmo.jpeg_size(b"nope") is None)
+detail = f"SC233HGS SPS {sc['width']}x{sc['height']}, ar0234 SPS {ar['width']}x{ar['height']}, JPEG {cmo.jpeg_size(jp.tobytes())}"
+if shutil.which("gst-launch-1.0"):          # x264 High profile, odd height -> crop branch and scaling-list branch
+    tmpf = Path(tempfile.mkdtemp()) / "t.h264"
+    p = subprocess.run(["gst-launch-1.0", "-q", "videotestsrc", "num-buffers=2", "!", "video/x-raw,width=320,height=180",
+                        "!", "x264enc", "!", "video/x-h264,stream-format=byte-stream,profile=high", "!", "filesink",
+                        f"location={tmpf}"], capture_output=True)
+    if p.returncode == 0:
+        s = cmo.h264_size(tmpf.read_bytes())
+        okm &= s is not None and (s["width"], s["height"], s["profile"]) == (320, 180, 100)
+        detail += f", x264 High 320x180 -> {s and (s['width'], s['height'], s['coded'])}"
+check("cam_modes: real size from H.264 SPS (with crop) and JPEG SOF", okm, detail)
+import uvc_xu as ux  # noqa: E402
+try:
+    ux.xu_get(-1, 1, 0x01, 4)          # SET_CUR must be refused before any ioctl
+    ro = False
+except AssertionError:
+    ro = True
+import tempfile as _tf  # noqa: E402
+_sd = Path(_tf.mkdtemp())
+_b1 = dict(BCFG, measured=True)
+_b2 = dict(_b1, squares_x=5, squares_y=7, square_length_m=0.11, marker_length_m=0.082, dictionary="DICT_4X4_50")
+okb = cc.session_board(_sd, _b1) == _b1 and cc.session_board(_sd) == _b1 and cc.session_board(_sd, dict(_b1)) == _b1
+try:
+    cc.session_board(_sd, _b2)
+    okb = False
+except SystemExit:
+    pass
+import board_print as bp  # noqa: E402
+_img = bp.board_image(json.loads((cc.HERE / "boards" / "charuco_5x7_110mm.json").read_text()), 120)
+_big = cc.make_board(dict(squares_x=5, squares_y=7, square_length_m=0.11, marker_length_m=0.082, dictionary="DICT_4X4_50",
+                          legacy_pattern=False))
+_d = cc.detect(cv2.copyMakeBorder(_img, 60, 60, 60, 60, cv2.BORDER_CONSTANT, value=255), _big)
+check("boards: a session keeps its board and refuses another; the 5x7/110 mm print image detects 24/24",
+      okb and _d is not None and len(_d["ids"]) == 24, f"{0 if _d is None else len(_d['ids'])}/24")
+check("uvc_xu: UVCIOC_CTRL_QUERY = linux/uvcvideo.h value; the tool refuses SET requests",
+      ux.UVCIOC_CTRL_QUERY == 0xC0107521 and ro, hex(ux.UVCIOC_CTRL_QUERY))
 bar.close()
 
 print(f"\nselftest_calib: {ok_n}/{len(results)} passed")
