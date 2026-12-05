@@ -10,6 +10,6 @@
  "marker_length_m": 0.105,
  "measured": true,
  "squares_mm": 700.0,
- "thickness_mm": 2.0,
+ "thickness_mm": 0.1,
  "preset": "charuco_5x7_140mm"
 }
