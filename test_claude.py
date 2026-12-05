@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import anthropic_client  # noqa: E402
 import claude_cli_client  # noqa: E402
+import depth_stereo  # noqa: E402
 import bimanual as bm_  # noqa: E402
 import hw  # noqa: E402
 import rig as rg  # noqa: E402
@@ -53,6 +54,8 @@ def t_selfchecks():
     runpy.run_path(str(HERE / "hedge.py"), run_name="__main__")
     anthropic_client.demo()
     claude_cli_client.demo()
+    depth_stereo.demo()
+    runpy.run_path(str(HERE / 'piper_rig' / 'stereo_calib.py'))['selftest']()
 
 
 def t_frames():

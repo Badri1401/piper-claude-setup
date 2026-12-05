@@ -199,11 +199,12 @@ def coverage(frame, shape):
 _retry = {}
 
 
-def grab(name):
+def grab(name, full=False):
     """Newest frame of a camera, or None while it is lost (USB dropout: flaky cable). A lost camera is reopened every
-    2 s, so the window survives a dropout instead of crashing; the captures so far are already on disk."""
+    2 s, so the window survives a dropout instead of crashing; the captures so far are already on disk.
+    full=True: the whole side-by-side frame (both eyes)."""
     try:
-        return cams[name].read()
+        return cams[name].read(full=full)
     except RuntimeError:
         pass
     if time.time() - _retry.get(name, 0) > 2.0:
@@ -212,7 +213,7 @@ def grab(name):
             cams[name].close()
             cams[name] = cc.Cam(cal["cameras"][name]["device"], cal["cameras"][name]["stream"])
             print(f"{name}: camera back", flush=True)
-            return cams[name].read()
+            return cams[name].read(full=full)
         except (RuntimeError, cv2.error) as e:
             print(f"{name}: camera lost ({e})", flush=True)
     return None
@@ -277,7 +278,8 @@ try:
                 continue
             rec["pose"] = [float(v) for v in pose]
         if a.mode != "pivot":
-            img = grab(view_cam)
+            full = grab(view_cam, full=True)                # one frame: the calibrated eye is cut from it
+            img = None if full is None else cc.crop_eye(full, cal["cameras"][view_cam]["stream"])
             if img is None:
                 say(f"REJECTED: {view_cam} camera lost (USB)", False)
                 continue
@@ -296,12 +298,17 @@ try:
                 rec["pnp_rms_px"] = rms
             rec[view_cam] = {"ids": det["ids"].tolist(), "px": det["px"].round(3).tolist(), "size": list(img.shape[1::-1])}
             cv2.imwrite(str(imgdir / f"{rec['i']:03d}_{view_cam}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            eimg = grab("external") if ext_ok else None
+            if full.shape[1] != img.shape[1]:               # both eyes, for stereo_calib.py
+                cv2.imwrite(str(imgdir / f"{rec['i']:03d}_{view_cam}_full.jpg"), full, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            efull = grab("external", full=True) if ext_ok else None
+            eimg = None if efull is None else cc.crop_eye(efull, cal["cameras"]["external"]["stream"])
             if eimg is not None:
                 edet = cc.detect(eimg, board)
                 rec["external"] = None if edet is None else {"ids": edet["ids"].tolist(), "px": edet["px"].round(3).tolist(),
                                                              "size": list(eimg.shape[1::-1])}
                 cv2.imwrite(str(imgdir / f"{rec['i']:03d}_external.jpg"), eimg, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                if efull.shape[1] != eimg.shape[1]:
+                    cv2.imwrite(str(imgdir / f"{rec['i']:03d}_external_full.jpg"), efull, [cv2.IMWRITE_JPEG_QUALITY, 95])
         else:
             rec["corner"] = a.corner
         rows.append(rec)

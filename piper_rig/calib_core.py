@@ -207,11 +207,12 @@ class Cam:
             if ok:
                 self.latest = (time.time(), f)
 
-    def read(self, max_age_s=0.5):
+    def read(self, max_age_s=0.5, full=False):
+        """The calibrated eye; full=True: the whole side-by-side frame (both eyes, for the stereo calibration)."""
         ts, f = self.latest
         if time.time() - ts > max_age_s:
             raise RuntimeError(f"camera {self.device} stale for {time.time() - ts:.1f} s")
-        return crop_eye(f, self.stream)
+        return f if full else crop_eye(f, self.stream)
 
     def close(self):
         self._stop.set()
