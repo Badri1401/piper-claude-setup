@@ -1,13 +1,21 @@
 """Claude's commands on the two Piper X arms: the briefing, the tool declarations and their execution.
 
-Port of the FR3 "google" flow (kosha_real/baseline/briefing.py: goto, move_by, rotate_by, open/close_gripper, home,
-done) with an `arm` argument. Not ported: look_at/deproject/mark_points/plan_constrain/adjust_eef, because they need
-depth, hand-eye calibration and cuRobo, which this rig does not have.
+Port of the FR3 "google" flow (kosha_real/baseline/briefing.py + harness.py: goto, move_by, rotate_by, look_at, grasp,
+place, open/close_gripper, home, done) with an `arm` argument. Not ported: deproject/mark_points/constrain/move_along/
+plan_constrain/exec_plan/adjust_eef/place_until_contact/move_until_contact, because they need depth, named 3D points,
+cuRobo or contact sensing, which this rig does not have yet.
 
 Every motion is cut into short steps (rig.path); every step of the moving arm is checked against the safety limits
-with the other arm standing still (rig.violations) BEFORE anything moves; a refused command moves nothing. On the
-real arm each step is sent with move_p and the code waits until the flange pose arrives, the arm reports a fault,
-or the time runs out. Never calls disable() (it drops the arm).
+with the other arm standing still (rig.violations) BEFORE anything moves; a refused command moves nothing. Multi-step
+commands (grasp, place, look_at, and goto/home with the transit rise while holding) plan ALL their legs first and
+check every waypoint of every leg before the first one moves (and before the gripper opens). On the real arm each
+step is sent with move_p and the code waits until the flange pose arrives, the arm reports a fault, or the time runs
+out. A target within arrive_mm / arrive_deg of the current pose is "already there": ok, nothing sent, nothing asked.
+
+Operator confirm: ONE question per command, macros included (grasp = open + 3 legs + close is one question), asked
+after the safety check and before anything moves, so "skip" always means nothing moved. The single exception: a grasp
+whose pre-grasp leg the arm reports unreachable is re-planned with yaw + 180 and that new plan is asked again.
+Never calls disable() (it drops the arm).
 """
 import inspect
 import time
@@ -35,13 +43,29 @@ TOOLS = [
        {"arm": ARM, "dx": _N, "dy": _N, "dz": _N}, ("arm",)),
     _f("rotate_by", "Turn one arm's gripper about its pinch point: change heading by dyaw_deg and tilt by dpitch_deg.",
        {"arm": ARM, "dyaw_deg": _N, "dpitch_deg": _N}, ("arm",)),
+    _f("look_at", "Hover one arm's wrist camera 25 cm above a point (lower if the arm's box top is closer), looking "
+                  "straight down (yaw 0), to inspect it.",
+       {"arm": ARM, "x": _N, "y": _N, "z": _N}, ("arm", "x", "y", "z")),
+    _f("grasp", "Open, approach the pinch point from 10 cm back along the gripper direction, close, check the grip, "
+                "lift 10 cm. Status grasp_failed if the jaws close on nothing. yaw_deg default: the current heading; "
+                "pitch_deg default 90 (top-down).",
+       {"arm": ARM, "x": _N, "y": _N, "z": _N,
+        "yaw_deg": dict(_N, description="heading in degrees, 0 = +x, 90 = +y; the jaws close along it at pitch 90"),
+        "pitch_deg": dict(_N, description="90 = pointing straight down (default), 0 = horizontal")}, ("arm", "x", "y", "z")),
+    _f("place", "Move the held object 10 cm above the point (crossing at the transit height), lower to it, open, rise "
+                "10 cm. Orientation defaults: keep the current one.",
+       {"arm": ARM, "x": _N, "y": _N, "z": _N, "yaw_deg": _N, "pitch_deg": _N}, ("arm", "x", "y", "z")),
     _f("open_gripper", "Open one arm's jaws (to width_cm, default fully open).",
        {"arm": ARM, "width_cm": dict(_N, description="optional opening in cm")}, ("arm",)),
     _f("close_gripper", "Close one arm's jaws; obs.json then says whether something is held.", {"arm": ARM}, ("arm",)),
     _f("home", "Move one arm back to the pose it had at the start of the attempt.", {"arm": ARM}, ("arm",)),
     _f("done", "Declare the task finished. Only call this when it is."),
 ]
-MOTION = {"goto", "move_by", "rotate_by", "open_gripper", "close_gripper", "home"}
+MOTION = {"goto", "move_by", "rotate_by", "look_at", "grasp", "place", "open_gripper", "close_gripper", "home"}
+APPROACH_M = 0.10        # grasp: pre-grasp point this far back along the approach direction (FR3 cmd_grasp)
+LIFT_M = 0.10            # grasp lifts / place rises this far; place starts this far above the target (FR3)
+LOOK_AT_M = 0.25         # look_at hover height above the point (FR3 sim cmd_look_at)
+FLIP_MIN_PITCH = 80.0    # grasp retries with yaw + 180 only this close to top-down (FR3 _move)
 
 RULES = """You control two Piper X robot arms (left and right), each with a parallel gripper, on a real table, one command at a time.
 
@@ -59,6 +83,16 @@ SAFETY LIMITS (checked before anything moves; a command that breaks one is refus
 - The pinch point stays at least {pinch_min_cm:.1f} cm above the table and the wrist at least {flange_min_cm:.0f} cm above it.
 - move_by at most {move_by_cm:.0f} cm, rotate_by at most {rot_deg:.0f} degrees per command. Each wrist stays within {reach_m:.2f} m of its base.
 
+COMMANDS THAT DO SEVERAL STEPS (the whole sequence is checked before anything moves)
+- grasp: open, go 10 cm back along the gripper direction, approach, close, check the grip, lift 10 cm. A top-down
+  grasp (pitch over 80) that is refused or unreachable is retried once with yaw + 180 (the jaws are symmetric); the
+  result then says so. An arm that holds something must place it (or open_gripper) before it can grasp.
+- place: move the held object 10 cm above the point, lower to it, open, rise 10 cm.
+- look_at: hover the wrist camera 25 cm above a point, looking straight down, to inspect it.
+- While an arm holds something, goto, home, look_at and place that move more than {sideways_cm:.0f} cm sideways first rise
+  straight up to pinch z = {transit_z}, cross at that height, then descend.
+- A target within {arrive_mm:.0f} mm and {arrive_deg:.0f} degrees of where the arm already is: status ok, nothing moves.
+
 WHAT YOU SEE AFTER EVERY COMMAND
 - Three pictures, in this order: the external camera ({external_note}), the left wrist camera and the right wrist
   camera (each on its gripper, looking along the fingers).
@@ -70,15 +104,16 @@ WHAT YOU SEE AFTER EVERY COMMAND
 - The world is frozen while you think. Each command runs to completion before you see the result.{dry}
 
 PACE (choose on your first turn and say which)
-- coarse: few commands when the scene is clear; hover-and-check: go above the target first, check the wrist view,
-  then act; fine: small move_by steps when contact is delicate.
+- coarse: few commands when the scene is clear (grasp, place, done); hover-and-check: look_at or goto above the
+  target first, check the wrist view, then act; fine: small move_by steps when contact is delicate.
 You have at most {max_moves} commands per attempt. Three invalid commands in a row end the attempt.
 
 STATUS VALUES
 - ok: the command finished.
 - refused: it would break a safety limit (the reason is given); nothing moved. Choose another target.
 - skipped: the operator declined this command; nothing moved.
-- grasp_failed: the jaws closed on nothing. Look again and retry with a corrected position or heading.
+- grasp_failed: the jaws closed on nothing (grasp still lifts 10 cm). Look again (look_at) and retry with a corrected
+  position or heading.
 - not_reached: the arm did not reach the target in time; obs.json says where it stopped.
 - error: the command was malformed; nothing moved.
 - A collision, an emergency stop or an arm fault ends the attempt; the operator decides.
@@ -109,12 +144,16 @@ def first_turn_text(rig, task, max_moves, dry=False, batch=1):
     def rng(a, i):
         return f"{A[a]['box'][i][0]:.2f}..{A[a]['box'][i][1]:.2f}"
 
+    tl, tr = rig.transit_z("left"), rig.transit_z("right")
+    tz = f"{tl:.2f} m" if abs(tl - tr) < 5e-3 else f"{tl:.2f} m (left arm), {tr:.2f} m (right arm)"
+
     rules = RULES.format(
         table_z=c["table_z"], left_base=np.round(A["left"]["p"], 3).tolist(), right_base=np.round(A["right"]["p"], 3).tolist(),
         lbx=rng("left", 0), lby=rng("left", 1), lbz=rng("left", 2), rbx=rng("right", 0), rby=rng("right", 1), rbz=rng("right", 2),
         keep_cm=c["keep_apart_m"] * 100, pinch_min_cm=c["pinch_min_above_table_m"] * 100,
         flange_min_cm=c["flange_min_above_table_m"] * 100, move_by_cm=c["max_move_by_m"] * 100, rot_deg=c["max_rotate_deg"],
-        reach_m=c["reach_m"], external_note=c.get("external_cam_note", "fixed camera"), dry=DRY if dry else "",
+        reach_m=c["reach_m"], sideways_cm=c["transit_sideways_m"] * 100, transit_z=tz,
+        arrive_mm=c["arrive_mm"], arrive_deg=c["arrive_deg"], external_note=c.get("external_cam_note", "fixed camera"), dry=DRY if dry else "",
         max_moves=max_moves)
     if batch > 1:
         rules = (rules.replace("on a real table, one command at a time.", "on a real table.")
@@ -185,22 +224,38 @@ class Bimanual:
             return {"status": "skipped", "error": "the operator declined this command"}
         return None
 
-    def _move(self, arm, p1, R1, what):
-        p0, R0 = self.tool(arm)
+    # ------------------------------------------------------------------ planning and sending
+    def _there(self, p0, R0, p1, R1):
+        """FR3 "already there": within the arrival tolerance of the goal (position and orientation)."""
+        c = self.rig.c
+        return (np.linalg.norm(np.asarray(p1, float) - np.asarray(p0, float)) * 1000 <= c["arrive_mm"]
+                and rg.angle_deg(R0, R1) <= c["arrive_deg"])
+
+    def _plan(self, arm, legs):
+        """legs: [(name, pinch, R_tool)] reached one after the other from the current pose. Every waypoint of every leg
+        is checked (the other arm standing still) before anything moves. A leg already within the arrival tolerance of
+        its start has no waypoints. Returns ([(name, waypoints)], None) or (None, refusal)."""
+        p, R = self.tool(arm)
         op, oR = self.tool(self.rig.arms[arm]["other"])
-        wps = self.rig.path(p0, R0, p1, R1)
-        for i, (p, R) in enumerate(wps):
-            bad = self.rig.violations(arm, p, R, op, oR)
-            if bad:
-                where = "the target" if i == len(wps) - 1 else f"step {i + 1} of {len(wps)} on the way"
-                return {"status": "refused", "error": f"{where}: " + "; ".join(bad)}
-        y, pt, _ = rg.tool_angles(R1)
-        dist = float(np.linalg.norm(np.asarray(p1) - p0))
-        no = self._ask(f"{arm} {what}: pinch {np.round(p0, 3).tolist()} -> {np.round(p1, 3).tolist()} "
-                       f"({dist * 100:.1f} cm, {len(wps)} steps), yaw {y:.0f} pitch {pt:.0f}")
-        if no:
-            return no
+        plan = []
+        for name, p1, R1 in legs:
+            p1 = np.asarray(p1, float)
+            wps = [] if self._there(p, R, p1, R1) else self.rig.path(p, R, p1, R1)
+            for i, (q, Rq) in enumerate(wps):
+                bad = self.rig.violations(arm, q, Rq, op, oR)
+                if bad:
+                    where = f"the {name}" if i == len(wps) - 1 else f"step {i + 1} of {len(wps)} on the way to the {name}"
+                    return None, {"status": "refused", "error": f"{where}: " + "; ".join(bad)}
+            plan.append((name, wps))
+            p, R = p1, R1
+        return plan, None
+
+    def _send(self, arm, name, wps):
+        """Send one planned leg step by step; wait for each step to arrive. Sets self._unreach when the arm reported
+        no solution / singularity / joint limit (grasp then retries with yaw + 180)."""
         c, A = self.rig.c, self.arms[arm]
+        self._unreach = False
+        at = "" if name == "target" else f" (to the {name})"
         for i, (p, R) in enumerate(wps):
             target = self.rig.to_base(arm, p, R)
             A.move_pose(target)
@@ -217,21 +272,77 @@ class Bimanual:
                 # no solution / singularity / joint limit counts only after a grace time: right after move_p the
                 # status can still be the one left over from the previous command (unverified on the arm, TODO V3)
                 if st in UNREACH and time.time() - t0 >= c["unreach_grace_s"]:
-                    return {"status": "not_reached", "error": f"{arm} arm: {UNREACH[st]} at step {i + 1} of {len(wps)}"}
+                    self._unreach = True
+                    return {"status": "not_reached", "error": f"{arm} arm: {UNREACH[st]} at step {i + 1} of {len(wps)}{at}"}
                 if time.time() - t0 > c["arrive_timeout_s"]:
-                    return {"status": "not_reached", "error": f"{arm} arm did not arrive at step {i + 1} of {len(wps)} "
+                    return {"status": "not_reached", "error": f"{arm} arm did not arrive at step {i + 1} of {len(wps)}{at} "
                                                               f"within {c['arrive_timeout_s']:.0f} s"}
                 self.sleep(self.poll_s)
         return {"status": "ok"}
 
+    def _ask_plan(self, arm, what, plan, extra=""):
+        p0, _ = self.tool(arm)
+        wps = [w for _, leg in plan for w in leg]
+        pts = [p0] + [p for p, _ in wps]
+        dist = float(sum(np.linalg.norm(b - a) for a, b in zip(pts, pts[1:])))
+        y, pt, _ = rg.tool_angles(wps[-1][1]) if wps else rg.tool_angles(self.tool(arm)[1])
+        via = [n for n, leg in plan[:-1] if leg]
+        end = np.round(wps[-1][0], 3).tolist() if wps else np.round(p0, 3).tolist()
+        return self._ask(f"{arm} {what}: pinch {np.round(p0, 3).tolist()} -> {end} ({dist * 100:.1f} cm, {len(wps)} steps"
+                         f"{', via ' + ', '.join(via) if via else ''}), yaw {y:.0f} pitch {pt:.0f}{extra}")
+
+    def _go(self, arm, legs, what):
+        """Plan + check all legs, one operator question, then send them in order."""
+        plan, no = self._plan(arm, legs)
+        if no:
+            return no
+        if not any(leg for _, leg in plan):
+            c = self.rig.c
+            return {"status": "ok", "note": f"already there (within {c['arrive_mm']:.0f} mm and {c['arrive_deg']:.0f} deg): "
+                                            f"nothing sent"}
+        no = self._ask_plan(arm, what, plan)
+        if no:
+            return no
+        for name, wps in plan:
+            o = self._send(arm, name, wps)
+            if o["status"] != "ok":
+                return o
+        out = {"status": "ok"}
+        if len(legs) > 1 and plan[0][0].startswith("transit"):
+            out["note"] = f"holding: crossed at the transit height z {self.rig.transit_z(arm):.2f} m"
+        return out
+
+    def _move(self, arm, p1, R1, what):
+        return self._go(arm, [("target", p1, R1)], what)
+
+    def _legs_to(self, arm, p1, R1):
+        """FR3 _rise_for_transit: while holding something, a move of more than transit_sideways_m sideways first rises
+        straight up to the transit height (keeping the orientation), crosses at that height, then descends."""
+        p0, R0 = self.tool(arm)
+        p1 = np.asarray(p1, float)
+        if self.holding[arm] is not True or np.linalg.norm(p1[:2] - p0[:2]) <= self.rig.c["transit_sideways_m"] + 1e-9:
+            return [("target", p1, R1)]
+        tz = self.rig.transit_z(arm)
+        legs = []
+        if p0[2] < tz - 1e-9:
+            legs.append(("transit height above the start", np.array([p0[0], p0[1], tz]), R0))
+        if p1[2] < tz - 1e-9:
+            legs.append(("transit point above the target", np.array([p1[0], p1[1], tz]), R1))
+        legs.append(("target", p1, R1))
+        return legs
+
+    def _R_from(self, arm, yaw_deg, pitch_deg):
+        _, R0 = self.tool(arm)
+        if yaw_deg is None and pitch_deg is None:
+            return R0
+        y0, p0, _ = rg.tool_angles(R0)
+        return rg.tool_R(y0 if yaw_deg is None else float(yaw_deg), p0 if pitch_deg is None else float(pitch_deg), 0.0)
+
+    # ------------------------------------------------------------------ commands
     def cmd_goto(self, arm, x, y, z, yaw_deg=None, pitch_deg=None):
         arm = self._arm(arm)
-        _, R0 = self.tool(arm)
-        y0, p0, t0 = rg.tool_angles(R0)
-        keep = yaw_deg is None and pitch_deg is None
-        R1 = R0 if keep else rg.tool_R(y0 if yaw_deg is None else float(yaw_deg), p0 if pitch_deg is None else float(pitch_deg),
-                                       t0 if keep else 0.0)
-        return self._move(arm, np.array([x, y, z], float), R1, "goto")
+        R1 = self._R_from(arm, yaw_deg, pitch_deg)
+        return self._go(arm, self._legs_to(arm, [x, y, z], R1), "goto")
 
     def cmd_move_by(self, arm, dx=0.0, dy=0.0, dz=0.0):
         arm = self._arm(arm)
@@ -252,13 +363,31 @@ class Bimanual:
         y, p, t = rg.tool_angles(R0)
         return self._move(arm, p0, rg.tool_R(y + dyaw_deg, min(90.0, p + dpitch_deg), t), "rotate_by")
 
-    def _grip(self, arm, width, what):
-        no = self._ask(f"{arm} {what}: jaws to {width * 100:.1f} cm")
+    def cmd_look_at(self, arm, x, y, z):
+        """FR3 cmd_look_at: hover 25 cm above the point looking straight down (yaw 0); capped at the arm's box top."""
+        arm = self._arm(arm)
+        top = float(self.rig.arms[arm]["box"][2][1])
+        hz = min(float(z) + LOOK_AT_M, top)
+        if hz < float(z) + LIFT_M - 1e-9:
+            return {"status": "refused", "error": f"z {z:.3f} is too high to look at from above: the {arm} arm's box ends "
+                                                  f"at z {top:.2f}"}
+        return self._go(arm, self._legs_to(arm, [x, y, hz], rg.tool_R(0.0, 90.0)), "look_at")
+
+    def _grip(self, arm, width, what, ask=True):
+        no = self._ask(f"{arm} {what}: jaws to {width * 100:.1f} cm") if ask else None
         if no:
             return None, no
         self.arms[arm].set_gripper(width, self.rig.c["grip_force_n"])
         self.sleep(self.rig.c["gripper_wait_s"])
         return self.arms[arm].gripper_width(), None
+
+    def _closed(self, arm, w):
+        """Holding check after closing (jaw gap): returns the status."""
+        if w is None:
+            self.holding[arm] = None
+            return "ok"
+        self.holding[arm] = bool(w > self.rig.c["holding_min_m"])
+        return "ok" if self.holding[arm] else "grasp_failed"
 
     def cmd_open_gripper(self, arm, width_cm=None):
         arm = self._arm(arm)
@@ -277,13 +406,114 @@ class Bimanual:
         w, no = self._grip(arm, 0.0, "close_gripper")
         if no:
             return no
+        st = self._closed(arm, w)
+        return {"status": st, "note": "gripper width unknown (no feedback)"} if w is None else {"status": st}
+
+    def _grasp_legs(self, p, yaw, pitch):
+        R1 = rg.tool_R(yaw, pitch)
+        d = R1[:, 0]                                   # approach direction (where the fingers point)
+        return [("pre-grasp point", p - APPROACH_M * d, R1), ("grasp point", p, R1),
+                ("lift point", p + np.array([0.0, 0.0, LIFT_M]), R1)]
+
+    @staticmethod
+    def _flip(yaw):
+        return (yaw + 180.0 + 180.0) % 360.0 - 180.0   # yaw + 180, back in [-180, 180)
+
+    def cmd_grasp(self, arm, x, y, z, yaw_deg=None, pitch_deg=90.0):
+        """FR3 cmd_grasp: open, pre-grasp 10 cm back along the approach, approach, close, check the jaws, lift 10 cm.
+        A top-down grasp that is refused (or that the arm reports unreachable on the way to the pre-grasp point) is
+        retried once with yaw + 180. The gripper opens only after the whole sequence passed the safety check."""
+        arm = self._arm(arm)
+        if self.holding[arm] is True:
+            return {"status": "error", "error": f"the {arm} arm already holds something: place it (or open_gripper) first"}
+        pitch = float(pitch_deg)
+        if pitch > 90.0 + 1e-9:
+            return {"status": "error", "error": "pitch_deg must be at most 90"}
+        yaw = rg.tool_angles(self.tool(arm)[1])[0] if yaw_deg is None else float(yaw_deg)
+        yaw_asked = yaw
+        p = np.array([x, y, z], float)
+        can_flip = pitch > FLIP_MIN_PITCH
+        plan, first = self._plan(arm, self._grasp_legs(p, yaw, pitch))
+        note = None
+        if first and can_flip:
+            plan, _ = self._plan(arm, self._grasp_legs(p, self._flip(yaw), pitch))
+            if plan is not None:
+                yaw, can_flip = self._flip(yaw), False
+                note = f"yaw {yaw_asked:.0f} was refused ({first['error']}); grasped with yaw {yaw:.0f} (+180, the jaws are symmetric)"
+            else:
+                first["error"] += " (yaw + 180 refused too)"
+        if plan is None:
+            return first
+        mx = self.rig.c["gripper_open_m"]
+        no = self._ask_plan(arm, "grasp", plan, extra=f", open to {mx * 100:.1f} cm first, close at the grasp point, lift")
+        if no:
+            return no
+        self._grip(arm, mx, "grasp open", ask=False)
+        self.holding[arm] = False
+        o = self._send(arm, *plan[0])
+        if o["status"] == "not_reached" and self._unreach and can_flip:
+            # FR3 _move: the same top-down grasp turned 180 deg may fit the wrist's joint limits
+            plan2, no2 = self._plan(arm, self._grasp_legs(p, self._flip(yaw), pitch))
+            if plan2 is None:
+                o["error"] += f"; yaw + 180 refused: {no2['error']}"
+                return o
+            no = self._ask_plan(arm, "grasp (retry with yaw + 180)", plan2, extra=", close, lift")
+            if no:
+                return no
+            plan, yaw = plan2, self._flip(yaw)
+            note = f"{o['error']}; retried with yaw {yaw:.0f} (+180, the jaws are symmetric)"
+            o = self._send(arm, *plan[0])
+        if o["status"] != "ok":
+            return o
+        o = self._send(arm, *plan[1])
+        if o["status"] != "ok":
+            return o
+        w, _ = self._grip(arm, 0.0, "grasp close", ask=False)
+        st = self._closed(arm, w)
+        o = self._send(arm, *plan[2])                 # FR3 lifts after a failed grasp too
+        if o["status"] != "ok":
+            return o
+        out = {"status": st}
         if w is None:
-            self.holding[arm] = None
-            return {"status": "ok", "note": "gripper width unknown (no feedback)"}
-        self.holding[arm] = bool(w > self.rig.c["holding_min_m"])
-        return {"status": "ok" if self.holding[arm] else "grasp_failed"}
+            out["note"] = "gripper width unknown (no feedback)"
+        if note:
+            out["note"] = (out.get("note", "") + "; " if "note" in out else "") + note
+        return out
+
+    def cmd_place(self, arm, x, y, z, yaw_deg=None, pitch_deg=None):
+        """FR3 cmd_place: rise to the transit height if holding, go 10 cm above the point (at least the transit height
+        if holding), lower to it, open, rise 10 cm. All legs, and the rise after opening, are checked first."""
+        arm = self._arm(arm)
+        p0, R0 = self.tool(arm)
+        R1 = self._R_from(arm, yaw_deg, pitch_deg)
+        p = np.array([x, y, z], float)
+        hold = self.holding[arm] is True
+        tz = self.rig.transit_z(arm)
+        legs = []
+        if hold and p0[2] < tz - 1e-9:
+            legs.append(("transit height above the start", np.array([p0[0], p0[1], tz]), R0))
+        above = max(p[2] + LIFT_M, tz) if hold else p[2] + LIFT_M
+        legs += [("point above the target", np.array([p[0], p[1], above]), R1), ("target", p, R1),
+                 ("rise point", p + np.array([0.0, 0.0, LIFT_M]), R1)]
+        plan, no = self._plan(arm, legs)
+        if no:
+            return no
+        mx = self.rig.c["gripper_open_m"]
+        no = self._ask_plan(arm, "place", plan[:-1], extra=f", open to {mx * 100:.1f} cm, rise {LIFT_M * 100:.0f} cm")
+        if no:
+            return no
+        for name, wps in plan[:-1]:
+            o = self._send(arm, name, wps)
+            if o["status"] != "ok":
+                return o
+        self._grip(arm, mx, "place open", ask=False)
+        self.holding[arm] = False
+        o = self._send(arm, *plan[-1])
+        if o["status"] != "ok":
+            return o
+        return {"status": "ok"} if hold else {"status": "ok", "note": "obs.json did not say this arm held something"}
 
     def cmd_home(self, arm):
         arm = self._arm(arm)
         p, R = self.start[arm]
-        return self._move(arm, p, R, "home")
+        return self._go(arm, self._legs_to(arm, p, R), "home")

@@ -12,6 +12,8 @@
    hedge (the copy wins, the loser is billed), operator stop
 6. the real `anthropic` SDK with a mocked HTTP transport, through run_claude.run: request shape (beta endpoint,
    beta header, tools, images, tool_result, output_config, cache_control, fallbacks) and response parsing
+7. FR3 macros (grasp, place, look_at): order of the commanded poses, holding by jaw gap, yaw + 180 retry, transit
+   height while holding, "already there" no-op, refusals with zero motion, one operator question per macro
 """
 import json
 import runpy
@@ -415,9 +417,191 @@ def t_h264_record():
     shutil.rmtree(d)
 
 
+# ---------------------------------------------------------------------------------------------- 7. FR3 macros (grasp, place, look_at)
+def record(rig, arms):
+    """Log every commanded pose (as the world pinch point) and every gripper command, in order."""
+    log = []
+    for name, a in arms.items():
+        mp, sg = a.move_pose, a.set_gripper
+
+        def move_pose(pose, name=name, mp=mp):
+            log.append((name, "move", rig.from_base(name, pose)[0]))
+            mp(pose)
+
+        def set_gripper(w, force=1.0, name=name, sg=sg):
+            log.append((name, "grip", float(w)))
+            sg(w, force)
+        a.move_pose, a.set_gripper = move_pose, set_gripper
+    return log
+
+
+def t_grasp():
+    """grasp: open first, pre-grasp 10 cm back along the approach, approach, close, holding by jaw gap, lift 10 cm;
+    grasp_failed still lifts; yaw + 180 retry when the first approach is refused (pitch 85) or reported unreachable."""
+    _, arms, b = make()
+    log = record(b.rig, arms)
+    arms["left"].fake_object_m = 0.03
+    o = b.execute("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03})
+    assert o["status"] == "ok" and b.holding["left"] is True, o
+    ob = b.obs("ok")["left"]
+    assert np.allclose(ob["pinch"], [0.30, 0.20, 0.13], atol=1e-3) and ob["gripper_cm"] == 3.0, ob
+    ev = [e for e in log if e[0] == "left"]
+    grips = [i for i, e in enumerate(ev) if e[1] == "grip"]
+    assert [ev[i][2] for i in grips] == [0.07, 0.0] and grips[0] == 0, ev          # opens before any motion
+    before_close = [e[2] for e in ev[:grips[1]] if e[1] == "move"]
+    assert np.allclose(before_close[-1], [0.30, 0.20, 0.03], atol=1e-6)            # closed at the grasp point
+    pre = [p for p in before_close if np.allclose(p, [0.30, 0.20, 0.13], atol=1e-6)]
+    assert pre, "never at the pre-grasp point 10 cm above"
+    i_pre = max(i for i, p in enumerate(before_close) if np.allclose(p, [0.30, 0.20, 0.13], atol=1e-6))
+    assert all(np.allclose(p[:2], [0.30, 0.20], atol=1e-6) for p in before_close[i_pre:]), "approach not straight down"
+    after = [e[2] for e in ev[grips[1]:] if e[1] == "move"]
+    assert after and np.allclose(after[-1], [0.30, 0.20, 0.13], atol=1e-6)          # lifted 10 cm
+    assert arms["right"].sent == 0
+    assert b.execute("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03})["status"] == "error"   # holding already
+    # grasp_failed: jaws close on nothing, the arm still lifts
+    _, arms, b = make()
+    o = b.execute("grasp", {"arm": "right", "x": 0.30, "y": -0.20, "z": 0.04, "yaw_deg": 30})
+    assert o["status"] == "grasp_failed" and b.holding["right"] is False, o
+    ob = b.obs("x")["right"]
+    assert np.allclose(ob["pinch"], [0.30, -0.20, 0.14], atol=1e-3) and abs(ob["yaw_deg"] - 30) < 0.5, ob
+    # refused at yaw 90 (pitch 85: the pre-grasp point leaves the box at y -0.054), yaw -90 fits
+    _, arms, b = make()
+    legs = b._grasp_legs(np.array([0.25, -0.045, 0.05]), 90.0, 85.0)
+    assert b._plan("left", legs)[1]["status"] == "refused"
+    o = b.execute("grasp", {"arm": "left", "x": 0.25, "y": -0.045, "z": 0.05, "yaw_deg": 90, "pitch_deg": 85})
+    assert o["status"] == "grasp_failed" and "+180" in o["note"] and "was refused" in o["note"], o
+    ob = b.obs("x")["left"]
+    assert abs(ob["yaw_deg"] + 90) < 0.5 and abs(ob["pitch_deg"] - 85) < 0.5, ob
+    # at pitch 90 the arm reports "no solution" for yaw 90 (a wrist joint limit): re-planned with yaw -90 from where it stopped
+    rig = b.rig
+
+    class Wrist(hw.FakeArm):
+        def move_pose(self, pose):
+            self.sent += 1
+            y = rg.tool_angles(rig.from_base("left", pose)[1])[0]
+            if abs(y - 90) < 1:
+                self.fault = 2
+                return
+            self.fault = 0
+            self._pose = np.array(pose, float)
+    _, arms, b = make(unreach_grace_s=0.0)
+    arms["left"] = Wrist(pose0=tuple(arms["left"].pose()), width0=0.07)
+    arms["left"].fake_object_m = 0.02
+    o = b.execute("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03, "yaw_deg": 90})
+    assert o["status"] == "ok" and "no solution" in o["note"] and "retried with yaw -90" in o["note"], o
+    ob = b.obs("x")["left"]
+    assert abs(abs(ob["yaw_deg"]) - 90) < 0.5 and ob["yaw_deg"] < 0 and np.allclose(ob["pinch"], [0.30, 0.20, 0.13], atol=1e-3), ob
+    assert b.holding["left"] is True
+
+
+def t_place_transit():
+    """place: rise to the transit height, go above, lower, open, rise (order from the commanded poses); goto while
+    holding crosses at the transit height; without holding it goes straight."""
+    _, arms, b = make()
+    tz = b.rig.transit_z("left")
+    assert abs(tz - 0.15) < 1e-9
+    arms["left"].fake_object_m = 0.03
+    assert b.execute("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03})["status"] == "ok"
+    log = record(b.rig, arms)
+    start, goal = np.array([0.30, 0.20]), np.array([0.30, 0.45])
+    o = b.execute("goto", {"arm": "left", "x": 0.30, "y": 0.45, "z": 0.05})
+    assert o["status"] == "ok" and "transit" in o["note"], o
+    pts = [e[2] for e in log if e[1] == "move"]
+    for p in pts:
+        assert (np.allclose(p[:2], start, atol=1e-6) or np.allclose(p[:2], goal, atol=1e-6)
+                or abs(p[2] - tz) < 1e-6), f"sideways below the transit height: {p}"
+    assert abs(max(p[2] for p in pts) - tz) < 1e-6 and np.allclose(pts[-1], [0.30, 0.45, 0.05], atol=1e-6)
+    assert np.allclose(pts[0][:2], start, atol=1e-6) and pts[0][2] > 0.13       # first straight up
+    # place from z 0.05: rise, above (at the transit height), lower, open, rise
+    log.clear()
+    o = b.execute("place", {"arm": "left", "x": 0.35, "y": 0.20, "z": 0.02})
+    assert o["status"] == "ok" and b.holding["left"] is False, o
+    labels, opened = [], False
+    for _, kind, v in log:
+        if kind == "grip":
+            labels.append("open"); opened = True; assert v == 0.07
+        elif opened:
+            labels.append("rise_after")
+        elif np.allclose(v[:2], [0.30, 0.45], atol=1e-6):
+            labels.append("rise")
+        elif abs(v[2] - tz) < 1e-6:
+            labels.append("above")
+        else:
+            labels.append("lower"); assert np.allclose(v[:2], [0.35, 0.20], atol=1e-6), v
+    phases = [x for i, x in enumerate(labels) if i == 0 or labels[i - 1] != x]
+    assert phases == ["rise", "above", "lower", "open", "rise_after"], phases
+    lowered = [e[2] for e in log[:labels.index("open")] if e[1] == "move"]
+    assert np.allclose(lowered[-1], [0.35, 0.20, 0.02], atol=1e-6)
+    assert np.allclose(b.obs("x")["left"]["pinch"], [0.35, 0.20, 0.12], atol=1e-3)
+    # not holding: goto goes straight (the first step already moves sideways)
+    log.clear()
+    assert b.execute("goto", {"arm": "left", "x": 0.30, "y": 0.45, "z": 0.05})["status"] == "ok"
+    first = [e[2] for e in log if e[1] == "move"][0]
+    assert not np.allclose(first[:2], [0.35, 0.20], atol=1e-3), first
+    # look_at: 25 cm above, straight down, yaw 0
+    assert b.execute("look_at", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.0})["status"] == "ok"
+    ob = b.obs("x")["left"]
+    assert np.allclose(ob["pinch"], [0.30, 0.20, 0.25], atol=1e-3) and abs(ob["pitch_deg"] - 90) < 0.5, ob
+    # in a batch: a failed grasp stops the batch, place reports not_run
+    _, out, cl, _ = loop([[("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03}),
+                           ("place", {"arm": "left", "x": 0.35, "y": 0.10, "z": 0.03})], [("done", {})]],
+                         cfg_over={"batch": 4})
+    res = [json.loads(i["result"]) for i in cl.inputs[1] if i["type"] == "function_result"]
+    assert [r["status"] for r in res] == ["grasp_failed", "not_run"], res
+    assert "COMMANDS THAT DO SEVERAL STEPS" in cl.inputs[0][0]["text"] and "z = 0.15 m" in cl.inputs[0][0]["text"]
+
+
+def t_macro_refusals():
+    """Every new command is refused, with no motion and no gripper change, when any leg breaks a limit; already there =
+    ok with nothing sent and nothing asked; one operator question per macro, skip = nothing moved."""
+    asked = []
+    _, arms, b = make(confirm=lambda t: asked.append(t) or "go")
+    arms["left"].set_gripper(0.05)
+    cases = [
+        ("grasp", {"arm": "left", "x": 0.30, "y": 0.70, "z": 0.05}, "outside the left arm's box"),
+        ("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": -0.01}, "above the table"),
+        ("grasp", {"arm": "left", "x": 0.35, "y": 0.30, "z": 0.32, "pitch_deg": 0}, "the lift point"),
+        ("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03, "pitch_deg": 0}, "wrist would be"),
+        ("place", {"arm": "left", "x": 0.30, "y": 0.70, "z": 0.05}, "outside the left arm's box"),
+        ("place", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.0}, "above the table"),
+        ("place", {"arm": "right", "x": 0.30, "y": 0.20, "z": 0.05}, "outside the right arm's box"),
+        ("look_at", {"arm": "left", "x": 0.30, "y": 0.70, "z": 0.0}, "outside the left arm's box"),
+        ("look_at", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.35}, "too high"),
+        ("goto", {"arm": "left", "x": 0.30, "y": 0.70, "z": 0.2}, "outside the left arm's box"),
+    ]
+    for name, args, why in cases:
+        s0, w0, h0 = sent(arms), arms["left"].gripper_width(), dict(b.holding)
+        o = b.execute(name, args)
+        assert o["status"] == "refused" and why in o["error"], (name, args, o)
+        assert sent(arms) == s0 and arms["left"].gripper_width() == w0 and b.holding == h0, f"{name} acted although refused"
+    assert asked == [], asked
+    # already there: ok, nothing sent, nothing asked
+    p = b.obs("x")["left"]["pinch"]
+    for name, args in [("goto", {"arm": "left", "x": p[0], "y": p[1], "z": p[2]}),
+                       ("goto", {"arm": "left", "x": p[0] + 0.003, "y": p[1], "z": p[2]}),
+                       ("move_by", {"arm": "left", "dz": 0.004}), ("rotate_by", {"arm": "left", "dyaw_deg": 2}),
+                       ("home", {"arm": "left"})]:
+        s0 = sent(arms)
+        o = b.execute(name, args)
+        assert o["status"] == "ok" and "already there" in o["note"] and sent(arms) == s0, (name, o)
+    assert asked == []
+    # one question per macro
+    arms["left"].fake_object_m = 0.03
+    assert b.execute("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03})["status"] == "ok" and len(asked) == 1
+    assert "left grasp" in asked[0] and "lift" in asked[0], asked
+    assert b.execute("place", {"arm": "left", "x": 0.30, "y": 0.40, "z": 0.03})["status"] == "ok" and len(asked) == 2
+    assert "via transit height above the start" in asked[1], asked
+    # skip: nothing moves, the gripper does not open
+    _, arms, b = make(confirm=lambda t: "skip")
+    arms["left"].set_gripper(0.02)
+    o = b.execute("grasp", {"arm": "left", "x": 0.30, "y": 0.20, "z": 0.03})
+    assert o["status"] == "skipped" and sent(arms) == {"left": 0, "right": 0} and arms["left"].gripper_width() == 0.02
+    assert {"grasp", "place", "look_at"} <= bm_.MOTION and {t["name"] for t in bm_.TOOLS} >= {"grasp", "place", "look_at"}
+
+
 TESTS = [t_selfchecks, t_frames, t_safety, t_faults, t_gripper_home_args, t_confirm, t_loop_done, t_loop_caps,
          t_loop_api, t_loop_operator_stop, t_sdk_mock, t_plan_client, t_batch,
-         t_partial_pose, t_h264_record]
+         t_partial_pose, t_h264_record, t_grasp, t_place_transit, t_macro_refusals]
 
 if __name__ == "__main__":
     ok, t0 = 0, time.time()
