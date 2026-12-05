@@ -69,6 +69,12 @@ You run every `sudo` and hardware command.
   the camera disagree by ~1° between poses, not the lens. Operator: slight play in the arm and in the wrist-camera mount.
   Effect: base position / table height from this arm good to ~1-2 cm; the touch test (pivot) is the independent check.
   Done when: mount stiffened (or arm joint zeros checked) and a recapture passes 5 mm, or the operator closes it.
+  Right hand-eye also ACCEPTED: 12.0 mm (0.69 deg), 10 of 13 captures (#0-#2: camera shifted on its mount after the
+  USB cable swap). Numbers: `CALIBRATION_BASELINE.md`.
+- [ ] F5 Left base tilt 2.85 deg ACCEPTED by the operator 2026-12-05 (limit 2; right 0.51). rig.py models yaw only, so
+  0.5 m out the left gripper height can be off by up to ~2.5 cm, more than the 0.5 cm table margin. Not checked with a
+  level. Done when: the left touch test shows the real table height at several spots, or the base is shimmed level and
+  the left captures redone, or rig.py models the full base rotation.
 
 ## Verification run 2026-12-04 (Jetson, both arms, nothing moved)
 - Offline: `test_claude.py` 12/12, `sdk_check.py` 4/4; fake runs of pose_check, ee_check, home, joint_test, gripper pass.

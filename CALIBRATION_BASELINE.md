@@ -39,15 +39,16 @@ Method: `piper_rig/CALIBRATION_RUNBOOK.md`, "5-9 short route" (board taped first
   shifted on its mount between #2 and #3 (after the USB cable swap). With all 13: 236 mm spread.
 - The board shifted ~1.2-1.4 px in the external camera (~2-3 mm) between the left and the right session.
 
-## World frame (`solve.py world`): NOT written yet
+## World frame (`solve.py world`): written, left tilt ACCEPTED (TODO F5)
 | | Left base | Right base |
 |---|---|---|
 | xyz (m, world: origin between the bases on the table top) | [0.000, +0.2248, 0.3654] | [0.000, -0.2248, 0.3769] |
 | Yaw | 5.44 deg | 4.84 deg |
-| Tilt (limit 2 deg; rig.py models yaw only) | **2.85 deg FAIL** | 0.51 deg PASS |
+| Tilt (limit 2 deg; rig.py models yaw only) | **2.85 deg, ACCEPTED by the operator** | 0.51 deg PASS |
 
 - Bases 449.6 mm apart; board centre x = 0.776 m (> 0: CAN names not swapped).
 - External camera at [-0.17, -0.011, 0.899] m (world).
+- Proposed boxes written by the world solve (`box_world_m`, marked PROPOSED): check them.
 - Open: is the left base really tilted ~3 deg (check with a level), or is part of it the ~1 deg left hand-eye error?
   Untilted model + 2.85 deg tilt = up to ~2.5 cm height error 0.5 m out, more than the 0.5 cm table margin.
 

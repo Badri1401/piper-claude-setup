@@ -32,7 +32,7 @@ ap.add_argument("--from", dest="src", choices=["intrinsics", "handeye", "fixed"]
                 help="intrinsics: which captures. handeye = the wrist camera views of that arm's hand-eye session; "
                      "fixed = external camera, ONE fixed view of the table board (focal length only, no distortion)")
 ap.add_argument("--exclude", type=int, nargs="*", default=[], help="capture numbers to leave out")
-ap.add_argument("--accept", metavar="REASON", help="handeye: write even if only (proposed) limits fail; the reason "
+ap.add_argument("--accept", metavar="REASON", help="handeye, world: write even if only (proposed) limits fail; the reason "
                 "and the failing numbers are stored with the result (the operator's decision, not a new limit)")
 a = ap.parse_args()
 
@@ -51,6 +51,21 @@ def row(name, val, lim, ok, fmt="{:.2f}"):
     if not ok:
         fails.append(name)
     print(f"{st:4}  {name:34} {fmt.format(val) if val is not None else '-':>10}   limit {lim}")
+
+
+def try_accept(**numbers):
+    """--accept REASON: if every failed limit is a (proposed) one, record the operator's decision and let the result
+    be written. -> the record to store with the result, or None."""
+    if not (fails and a.accept):
+        return None
+    hard = [f for f in fails if "proposed)" not in f]   # "(proposed)" or "(merged, proposed)"
+    if hard:
+        print(f"--accept ignored: {hard} are not proposed limits")
+        return None
+    rec = {"reason": a.accept, "failed": list(fails), "at": cc.now(), **numbers}
+    print(f"ACCEPTED by the operator despite {fails}: {a.accept}")
+    fails.clear()
+    return rec
 
 
 def load(tag):
@@ -198,16 +213,8 @@ elif a.what == "handeye":
             print(f"INFO  external camera: only {len(eids)} stable corners, no board pose")
     else:
         print("INFO  external camera: no board views or no intrinsics yet (world solve needs them)")
-    accepted = None
-    if fails and a.accept:
-        hard = [f for f in fails if "proposed)" not in f]   # "(proposed)" or "(merged, proposed)"
-        if hard:
-            print(f"--accept ignored: {hard} are not proposed limits")
-        else:
-            accepted = {"reason": a.accept, "failed": list(fails), "board_spread_mm": round(res["board_spread_mm"], 2),
-                        "board_spread_deg": round(res["board_spread_deg"], 3), "loo_max_mm": res["loo_max_mm"], "at": cc.now()}
-            print(f"ACCEPTED by the operator despite {fails}: {a.accept}")
-            fails.clear()
+    accepted = try_accept(board_spread_mm=round(res["board_spread_mm"], 2),
+                          board_spread_deg=round(res["board_spread_deg"], 3), loo_max_mm=res["loo_max_mm"])
     if not fails:
         if accepted:
             cal["cameras"][cam]["extrinsics"]["accepted"] = accepted
@@ -239,9 +246,14 @@ elif a.what == "world":
     row("board centre in front of the bases (x>0)", bc[0], "> 0 (else left/right CAN swapped)", bc[0] > 0, "{:.3f}")
     T_w_ext = w["T_world_board"] @ cc.inv(np.array(boards["T_external_board"]))
     print(f"      external camera at {np.round(T_w_ext[:3, 3], 3).tolist()} m (world)")
+    accepted = try_accept(**{f"{arm}_base_tilt_deg": round(w[arm]["base_tilt_deg"], 3) for arm in cc.ARMS})
     if not fails:
         for arm in cc.ARMS:
             A_ = cal["arms"][arm]
+            if accepted:
+                A_["_base_accepted"] = accepted
+            else:
+                A_.pop("_base_accepted", None)
             A_.update(base_xyz_m=[round(v, 5) for v in w[arm]["base_xyz_m"]], base_yaw_deg=round(w[arm]["base_yaw_deg"], 3),
                       base_tilt_deg=round(w[arm]["base_tilt_deg"], 3),
                       _base=f"ChArUco: one fixed board seen by both wrist cameras, session {a.session}, {cc.now()}")

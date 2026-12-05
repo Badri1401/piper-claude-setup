@@ -167,7 +167,10 @@ def check(cal):
     for arm in ARMS:
         tilt = cal["arms"][arm].get("base_tilt_deg")
         if tilt is not None:
-            rows.append(("PASS" if tilt <= 2.0 else "FAIL", f"{arm} base tilt {tilt:.2f} deg (<= 2; claude rig.py models yaw only)"))
+            acc = cal["arms"][arm].get("_base_accepted")
+            st = "PASS" if tilt <= 2.0 else ("WARN" if acc else "FAIL")
+            rows.append((st, f"{arm} base tilt {tilt:.2f} deg (<= 2; claude rig.py models yaw only)"
+                             + (f"; ACCEPTED by the operator {acc.get('at', '')}: {acc.get('reason', '')}" if st == "WARN" else "")))
         if str(cal["arms"][arm].get("_box", "")).startswith("PROPOSED"):
             rows.append(("INFO", f"{arm} box_world_m is a PROPOSAL from solve.py world: look at it, then delete the _box note"))
     for g in ("axes", "estop", "pinch_touch_left", "pinch_touch_right"):
@@ -362,6 +365,11 @@ def selftest():
     bad = copy.deepcopy(cal); bad["cameras"]["left_wrist"]["extrinsics"]["T_flange_camera"] = \
         [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, -1, 0.05], [0, 0, 0, 1]]                            # det -1
     assert any("det R" in t for st, t in check(bad) if st == "FAIL")
+    bad = copy.deepcopy(cal); bad["arms"]["left"]["base_tilt_deg"] = 2.85                     # tilt: FAIL ...
+    assert any("left base tilt" in t for st, t in check(bad) if st == "FAIL")
+    bad["arms"]["left"]["_base_accepted"] = {"reason": "selftest", "at": "now"}                # ... WARN once accepted
+    assert any("left base tilt" in t and "ACCEPTED" in t for st, t in check(bad) if st == "WARN")
+    assert not any("left base tilt" in t for st, t in check(bad) if st == "FAIL")
     bad = copy.deepcopy(cal); bad["arms"]["left"]["gripper"]["jaw_axis"] = "-z"
     assert any("differ" in t and "approach" in t for st, t in check(bad) if st == "FAIL")
     bad = copy.deepcopy(cal); bad["arms"]["right"]["gripper"]["tcp_m"] = bad["arms"]["left"]["gripper"]["tcp_m"] + 0.005

@@ -14,7 +14,12 @@
 - Right side: `can_right` up; right wrist camera (USB 2.2) NOT detected since the 16:36 boot: reseat its cable.
 - Git: 2026-12-04 22:51 commit lost in a power cut (8 empty objects); repaired, re-committed (e892239);
   core.fsyncObjectFiles=true; autopush.sh now logs a damaged repo as FAILED. Backup ~/piper-claude-setup.git-backup-2026-12-05.tgz.
-- Next: right arm handeye (same route), then `solve.py world --session s2`, then pivot (touch test) both arms.
+- 17:27 right camera cable replaced (0 USB errors since). Right lens 0.55 px PASS; right hand-eye 12.0 mm ACCEPTED
+  (#0-#2 excluded). World written: bases y +-0.2248 m, z 0.365 / 0.377 m, yaw 5.4 / 4.8 deg; left tilt 2.85 deg
+  ACCEPTED (F5). All numbers: CALIBRATION_BASELINE.md. solve.py --accept REASON (handeye, world); rig_calib check shows
+  an accepted tilt as WARN.
+- Next: `arm_probe.py` (usb_port, firmware: read-only), touch test (pivot) both arms, check the PROPOSED boxes,
+  axes + e-stop gates, then `rig_calib.py claude -o rig.json`; V6 (LiveCams 640x480, no eye crop) before the dry run.
 
 # START HERE 2026-12-05: where calibration stopped (written 2026-12-04 23:00)
 **Goal now:** intrinsics of BOTH wrist cameras (runbook step 5), session `s1`, 9x12 / 30 mm board held by hand, no arm.
