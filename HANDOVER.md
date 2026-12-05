@@ -1,5 +1,5 @@
 # Calibration 2026-12-05 (session s2, A0 board 5x7/140 taped on the table)
-- Board: 5 squares = 700 mm (operator), thickness 2 mm (read from "700 mm 2."; CONFIRM). Active board.json = A0 preset.
+- Board: 5 squares = 700 mm (operator), thickness 0.1 mm (plain paper taped on the table, operator). Active board.json = A0 preset.
 - New route (runbook "5-9 short route"): per arm ONE `capture.py handeye --move` gives the wrist lens
   (`solve.py intrinsics --from handeye`) and the hand-eye; the fixed external camera gets f only from its one view
   (`--from fixed`, corners merged over all captures, kept where >= 2 captures agree within 1 px).
