@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 jetson/can_scripts/
 rig.json
+.claude/worktrees/
