@@ -46,21 +46,42 @@ class VideoFiles:
         pass
 
 
+def eye_of(img, st):
+    """Side-by-side stereo frame -> the eye named in the stream dict; anything else passes through unchanged."""
+    if not st or st.get("layout") != "side_by_side" or img.shape[1] != st["width"]:
+        return img
+    half = img.shape[1] // 2
+    return img[:, :half] if st.get("eye", "left") == "left" else img[:, half:]
+
+
 class LiveCams:
     """One grabber thread per device keeps the newest frame, so read() never waits on the camera."""
 
-    def __init__(self, devs: dict, width=640, height=480):
+    def __init__(self, devs: dict, width=640, height=480, streams=None):
+        """streams: optional {key: calibration stream dict} (width, height, request, layout, eye): asks the device for
+        `request` (else width x height) and keeps only the named eye of a side-by-side frame (TODO V6)."""
         self.caps, self.latest, self._stop = {}, {}, threading.Event()
+        self._stream = {}
         shared = {}
         for k, d in devs.items():
             if d in shared:            # same device for two keys (e.g. one external camera): reuse it
                 self.caps[k] = shared[d]
                 continue
             src = int(d) if str(d).isdigit() else d
-            cap = cv2.VideoCapture(src, cv2.CAP_V4L2) if isinstance(src, int) or str(src).startswith("/dev/") \
-                else cv2.VideoCapture(src)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            for _try in range(3):      # a device just released by another process can refuse the first open
+                cap = cv2.VideoCapture(src, cv2.CAP_V4L2) if isinstance(src, int) or str(src).startswith("/dev/") \
+                    else cv2.VideoCapture(src)
+                if cap.isOpened():
+                    break
+                cap.release()
+                time.sleep(1.0)
+            st = (streams or {}).get(k)
+            w, h = (st.get("request") or (st["width"], st["height"])) if st else (width, height)
+            if st:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                self._stream[d] = st
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             if not cap.isOpened():
                 raise RuntimeError(f"camera {k}: cannot open {d}")
@@ -82,7 +103,7 @@ class LiveCams:
         while not self._stop.is_set():
             ok, f = cap.read()
             if ok:
-                self.latest[d] = (time.time(), cv2.cvtColor(f, cv2.COLOR_BGR2RGB))
+                self.latest[d] = (time.time(), cv2.cvtColor(eye_of(f, self._stream.get(d)), cv2.COLOR_BGR2RGB))
 
     def tick(self):
         pass

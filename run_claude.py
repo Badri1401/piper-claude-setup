@@ -4,7 +4,8 @@
 Port of kosha_real/baseline/agent_loop.py::run (FR3 repo fr3-hand-eye-calibration, branch roboharness-flow @ 56dcf42)
 for one attempt: the same caps (max moves, three invalid commands in a row, the $ cap), the hedged API call with
 retry and backoff, and the same logs in runs/<run>/ (calls.jsonl, moves.jsonl, moves/<NN>_<camera>.jpg, attempts.jsonl).
-Commands and briefing: bimanual.py. Frames and safety limits: rig.py + rig.json. Claude API: anthropic_client.py.
+Commands and briefing: bimanual.py. Frames and safety limits: rig.py + rig.json. Claude: claude_cli_client.py (default,
+--provider plan: `claude -p` on the Claude plan login, $ = API-equivalent) or anthropic_client.py (--provider api, key).
 
   # 1. real Claude, fake arms and synthetic pictures (needs the key file, costs a few cents):
   .venv/bin/python run_claude.py --task "touch the two grippers' pinch points 20 cm apart" --robot fake --cams synthetic
@@ -245,6 +246,8 @@ def main():
     ap.add_argument("--cams", choices=["synthetic", "live"], default="synthetic")
     ap.add_argument("--rig", default=str(HERE / "rig.json"))
     ap.add_argument("--model", default="claude-opus-5-5")
+    ap.add_argument("--provider", choices=["plan", "api"], default="plan",
+                    help="plan: Claude Code CLI on your Claude plan login (no key); api: key file + anthropic SDK")
     ap.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"])
     ap.add_argument("--max-moves", type=int, default=30)
     ap.add_argument("--max-api-usd", type=float, default=3.0)
@@ -263,9 +266,14 @@ def main():
     (out / "args.json").write_text(json.dumps({**vars(a), "rig_file": str(rig_path)}, indent=1))
     (out / "rig.json").write_text(json.dumps(rig.c, indent=1))
 
-    import anthropic_client
-    client = anthropic_client.Client(a.model)        # reads the key file; refuses a model without a price
-    cams = hw.Synthetic(KEYS, 360, 480) if a.cams == "synthetic" else hw.LiveCams({k: rig.c["cams"][k] for k in KEYS})
+    if a.provider == "plan":
+        import claude_cli_client
+        client = claude_cli_client.Client(a.model)   # `claude -p` on the Claude plan login; no key file
+    else:
+        import anthropic_client
+        client = anthropic_client.Client(a.model)    # reads the key file; refuses a model without a price
+    cams = hw.Synthetic(KEYS, 360, 480) if a.cams == "synthetic" else \
+        hw.LiveCams({k: rig.c["cams"][k] for k in KEYS}, streams=rig.c.get("cam_streams"))
     confirm, label, dry = None, None, True
     if a.robot == "fake":
         arms = fake_arms(rig)

@@ -28,6 +28,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import anthropic_client  # noqa: E402
+import claude_cli_client  # noqa: E402
 import bimanual as bm_  # noqa: E402
 import hw  # noqa: E402
 import rig as rg  # noqa: E402
@@ -51,6 +52,7 @@ def t_selfchecks():
     rg._selftest()
     runpy.run_path(str(HERE / "hedge.py"), run_name="__main__")
     anthropic_client.demo()
+    claude_cli_client.demo()
 
 
 def t_frames():
@@ -285,6 +287,31 @@ def t_sdk_mock():
     assert abs(att["usage"]["cost_usd"] - 2 * (2000 * 4 + 500 * 0.2 + 100 * 20) / 1e6) < 1e-9, att["usage"]
 
 
+def t_plan_client():
+    """claude_cli_client through run_claude.run with a scripted `claude -p`: one command per turn, --resume of the
+    previous session, results as text, three pictures per turn; plus hw.eye_of (V6 side-by-side crop)."""
+    seen, script = [], [{"say": "down", "name": "move_by", "arguments": {"arm": "left", "dz": -0.03}},
+                        {"say": "ok", "name": "done", "arguments": {}}]
+
+    def fake(cmd, stdin):
+        seen.append((cmd, json.loads(stdin)["message"]["content"]))
+        r = {"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess{len(seen)}",
+             "total_cost_usd": 0.02, "structured_output": script[len(seen) - 1], "usage": {"input_tokens": 5}}
+        return NS(returncode=0, stdout=json.dumps(r) + "\n", stderr="")
+    att, *_ = loop(None, client=claude_cli_client.Client("claude-opus-5-5", run=fake))
+    assert att["end"] == "done" and [c["name"] for c in att["commands"]] == ["move_by", "done"], att
+    assert att["commands"][0]["status"] == "ok" and abs(att["usage"]["cost_usd"] - 0.04) < 1e-9, att["usage"]
+    c0, c1 = seen[0][1], seen[1][1]
+    assert [b["type"] for b in c0].count("image") == 3 and "--resume" not in seen[0][0]
+    assert seen[1][0][seen[1][0].index("--resume") + 1] == "sess1" and "--fork-session" in seen[1][0]
+    assert c1[0]["text"].startswith("Result of your command move_by:") and [b["type"] for b in c1].count("image") == 3
+    img = np.zeros((4, 8, 3), np.uint8); img[:, 4:] = 9
+    st = {"width": 8, "height": 4, "layout": "side_by_side", "eye": "left"}
+    assert hw.eye_of(img, st).shape == (4, 4, 3) and hw.eye_of(img, st).max() == 0
+    assert hw.eye_of(img, {**st, "eye": "right"}).min() == 9
+    assert hw.eye_of(img, {**st, "width": 16}).shape == (4, 8, 3) and hw.eye_of(img, None).shape == (4, 8, 3)
+
+
 def t_partial_pose():
     import can
     tx = can.Bus(interface="virtual", channel="pcs_partial")
@@ -364,7 +391,7 @@ def t_h264_record():
 
 
 TESTS = [t_selfchecks, t_frames, t_safety, t_faults, t_gripper_home_args, t_confirm, t_loop_done, t_loop_caps,
-         t_loop_api, t_loop_operator_stop, t_sdk_mock,
+         t_loop_api, t_loop_operator_stop, t_sdk_mock, t_plan_client,
          t_partial_pose, t_h264_record]
 
 if __name__ == "__main__":

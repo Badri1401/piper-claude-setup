@@ -175,7 +175,9 @@ def check(cal):
             rows.append(("INFO", f"{arm} box_world_m is a PROPOSAL from solve.py world: look at it, then delete the _box note"))
     for g in ("axes", "estop", "pinch_touch_left", "pinch_touch_right"):
         v = cal.get("gates", {}).get(g, {})
-        rows.append(("PASS" if v.get("passed") is True else "FAIL", f"gate {g}: passed={v.get('passed')} evidence={v.get('evidence')}"))
+        st = "PASS" if v.get("passed") is True else ("WARN" if v.get("passed") == "waived" else "FAIL")
+        rows.append((st, f"gate {g}: passed={v.get('passed')} evidence={v.get('evidence')}"
+                         + (" (WAIVED by the operator: not tested)" if st == "WARN" else "")))
     cans = [cal["arms"][a]["can"] for a in ARMS]
     rows.append(("PASS" if cans[0] != cans[1] else "FAIL", f"CAN channels {cans} differ"))
     devs = [cal["cameras"][c]["device"] for c in CAMS]
@@ -246,6 +248,7 @@ def to_claude(cal, software_base):
         "pinch_min_above_table_m": s["pinch_min_above_table_m"], "flange_min_above_table_m": s["flange_min_above_table_m"],
         "speed_percent": min(int(software_base.get("speed_percent", s["speed_percent_max"])), s["speed_percent_max"]),
         "cams": {c: cal["cameras"][c]["device"] for c in CAMS},
+        "cam_streams": {c: cal["cameras"][c]["stream"] for c in CAMS},   # mode to ask + eye crop (hw.LiveCams)
     })
     out.pop("external_cam_note", None)
     return out
@@ -306,6 +309,11 @@ def selftest():
     cal, ex = _filled_example()
     fails = [t for st, t in check(cal) if st == "FAIL"]
     assert not fails, fails; n += 1
+    w = copy.deepcopy(cal); w["gates"]["pinch_touch_left"].update(passed="waived", evidence="operator: skipped")
+    st = [st for st, t in check(w) if t.startswith("gate pinch_touch_left")]
+    assert st == ["WARN"], st          # waived: never PASS, never silently FAIL-free without the WARN line
+    w["gates"]["pinch_touch_left"]["passed"] = "yes"          # a string that is not True / "waived" stays FAIL
+    assert [st for st, t in check(w) if t.startswith("gate pinch_touch_left")] == ["FAIL"]
 
     # 1. claude view == claude_piper's own rig.example.json for every hardware key, and its Rig accepts it
     out = to_claude(cal, ex)
@@ -396,8 +404,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["check", "claude", "dream", "pi05", "gate", "selftest"])
     ap.add_argument("calib", nargs="?", default=str(DEFAULT_CALIB))
-    ap.add_argument("--gate", choices=["axes", "estop"], help="gate: which manual check you did")
-    ap.add_argument("--passed", choices=["yes", "no"], help="gate: result")
+    ap.add_argument("--gate", choices=["axes", "estop", "pinch_touch_left", "pinch_touch_right"],
+                    help="gate: which manual check you did")
+    ap.add_argument("--passed", choices=["yes", "no", "waived"],
+                    help="gate: result; waived = the operator skips the test (check shows WARN, never PASS)")
     ap.add_argument("--evidence", help="gate: what you saw / log path")
     ap.add_argument("-o", "--out", help="claude: where to write rig.json (default: print)")
     ap.add_argument("--claude-base", default=None,
@@ -411,10 +421,11 @@ def main():
         if not (a.gate and a.passed and a.evidence):
             ap.error("gate needs --gate, --passed and --evidence")
         import datetime
-        cal["gates"][a.gate].update(passed=a.passed == "yes", evidence=a.evidence,
-                                    date=datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
+        val = "waived" if a.passed == "waived" else a.passed == "yes"
+        cal["gates"].setdefault(a.gate, {}).update(passed=val, evidence=a.evidence,
+                                                   date=datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
         Path(a.calib).write_text(json.dumps(cal, indent=1) + "\n")
-        print(f"gate {a.gate}: passed={a.passed == 'yes'}")
+        print(f"gate {a.gate}: passed={val}")
         return
     if a.cmd == "check":
         rows = check(cal)
