@@ -200,7 +200,7 @@ elif a.what == "handeye":
         print("INFO  external camera: no board views or no intrinsics yet (world solve needs them)")
     accepted = None
     if fails and a.accept:
-        hard = [f for f in fails if "(proposed)" not in f]
+        hard = [f for f in fails if "proposed)" not in f]   # "(proposed)" or "(merged, proposed)"
         if hard:
             print(f"--accept ignored: {hard} are not proposed limits")
         else:

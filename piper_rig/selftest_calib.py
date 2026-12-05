@@ -275,6 +275,21 @@ for c in (["--cam", "left_wrist", "--from", "handeye"], ["--cam", "external", "-
     logf.append(p.stdout + p.stderr)
 calf = json.loads((tmp / "calibration.json").read_text())["cameras"]
 fl, fe = calf["left_wrist"]["intrinsics"]["K"][0][0], calf["external"]["intrinsics"]["K"][0][0]
+# --accept: ~1 deg of arm noise (the real left arm, 2026-12-05) fails the proposed 5 mm; refused without --accept,
+# written with it and the reason stored
+ses3 = tmp / "sessions" / "e2e_acc"; ses3.mkdir(parents=True)
+_rows = [json.loads(l) for l in (ses / "handeye_left.jsonl").read_text().splitlines()]
+for r_ in _rows:
+    T_ = cc.T_pose(r_["pose"]); T_[:3, :3] = T_[:3, :3] @ cc.axis_angle_R(rng.normal(0, 1, 3), 1.0)
+    r_["pose"] = cc.pose_of(T_).tolist()
+(ses3 / "handeye_left.jsonl").write_text("".join(json.dumps(r_) + "\n" for r_ in _rows))
+_he = [py, str(cc.HERE / "solve.py"), "handeye", "--arm", "left", "--session", "e2e_acc"]
+p1 = subprocess.run(_he, env=env, capture_output=True, text=True)
+p2 = subprocess.run(_he + ["--accept", "selftest"], env=env, capture_output=True, text=True)
+_acc = json.loads((tmp / "calibration.json").read_text())["cameras"]["left_wrist"]["extrinsics"].get("accepted") or {}
+check("solve.py handeye --accept: refused without, written with the reason", p1.returncode == 1 and "NOT written" in p1.stdout
+      and p2.returncode == 0 and _acc.get("reason") == "selftest",
+      f"without: exit {p1.returncode}; with: exit {p2.returncode}, stored {_acc.get('failed')}" + ("" if p2.returncode == 0 else "\n" + p2.stdout[-600:]))
 check("solve.py intrinsics --from handeye / --from fixed", okf and abs(fl / 1000 - 1) < 0.01 and abs(fe / 1000 - 1) < 0.03,
       f"left wrist fx {fl:.1f}, external f {fe:.1f}" + ("" if okf else "\n" + "\n".join(logf)))
 
