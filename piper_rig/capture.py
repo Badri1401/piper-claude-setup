@@ -196,9 +196,40 @@ def coverage(frame, shape):
     return frame
 
 
+_retry = {}
+
+
+def grab(name):
+    """Newest frame of a camera, or None while it is lost (USB dropout: flaky cable). A lost camera is reopened every
+    2 s, so the window survives a dropout instead of crashing; the captures so far are already on disk."""
+    try:
+        return cams[name].read()
+    except RuntimeError:
+        pass
+    if time.time() - _retry.get(name, 0) > 2.0:
+        _retry[name] = time.time()
+        try:
+            cams[name].close()
+            cams[name] = cc.Cam(cal["cameras"][name]["device"], cal["cameras"][name]["stream"])
+            print(f"{name}: camera back", flush=True)
+            return cams[name].read()
+        except (RuntimeError, cv2.error) as e:
+            print(f"{name}: camera lost ({e})", flush=True)
+    return None
+
+
 try:
     while True:
-        img = cams[view_cam].read()
+        img = grab(view_cam)
+        if img is None:                                  # nothing to aim with: show it, take no captures, q still quits
+            lost = np.zeros((600, 1150, 3), np.uint8)
+            for k, t in enumerate([f"CAMERA LOST: {view_cam}", "check its USB cable; reconnecting every 2 s",
+                                   f"{len(rows)} captures saved so far   |   q = quit"]):
+                cv2.putText(lost, t, (30, 120 + 90 * k), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255) if k == 0 else (255, 255, 255), 2)
+            cv2.imshow(tag, lost)
+            if (cv2.waitKey(100) & 0xFF) == ord("q"):
+                break
+            continue
         det = cc.detect(img, board)
         n = 0 if det is None else len(det["ids"])
         extra = ""
@@ -246,7 +277,10 @@ try:
                 continue
             rec["pose"] = [float(v) for v in pose]
         if a.mode != "pivot":
-            img = cams[view_cam].read()
+            img = grab(view_cam)
+            if img is None:
+                say(f"REJECTED: {view_cam} camera lost (USB)", False)
+                continue
             det = cc.detect(img, board)
             if det is None or len(det["ids"]) < a.min_corners:
                 say(f"REJECTED: {0 if det is None else len(det['ids'])} corners (need >= {a.min_corners})", False)
@@ -262,8 +296,8 @@ try:
                 rec["pnp_rms_px"] = rms
             rec[view_cam] = {"ids": det["ids"].tolist(), "px": det["px"].round(3).tolist(), "size": list(img.shape[1::-1])}
             cv2.imwrite(str(imgdir / f"{rec['i']:03d}_{view_cam}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            if ext_ok:
-                eimg = cams["external"].read()
+            eimg = grab("external") if ext_ok else None
+            if eimg is not None:
                 edet = cc.detect(eimg, board)
                 rec["external"] = None if edet is None else {"ids": edet["ids"].tolist(), "px": edet["px"].round(3).tolist(),
                                                              "size": list(eimg.shape[1::-1])}
