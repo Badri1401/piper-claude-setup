@@ -317,8 +317,22 @@ finally:
 if a.mode == "pivot" and arm is not None:
     print("\nJaw direction: point the gripper roughly straight down now (current pose is used).")
     ans = ""
-    while ans not in ("x", "y"):
-        ans = input(f"Do the {a.arm} jaws close along this arm's base x (forward/back) or base y (left/right)? [x/y] ").strip()
+    q = f"Do the {a.arm} jaws close along this arm's base x (forward/back) or base y (left/right)? [x/y]"
+    if sys.stdin.isatty():
+        while ans not in ("x", "y"):
+            ans = input(q + " ").strip()
+    else:                                         # started without a terminal: answer in a window
+        img = np.zeros((300, 1500, 3), np.uint8)
+        for k, t in enumerate(["Point the gripper roughly straight down now (this pose is used).",
+                               f"Do the {a.arm.upper()} jaws close along base x (forward/back) or base y (left/right)?",
+                               "press x or y in this window"]):
+            cv2.putText(img, t, (30, 80 + 80 * k), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255) if k == 2 else (255, 255, 255), 2)
+        while ans not in ("x", "y"):
+            cv2.imshow("jaw direction", img)
+            k = cv2.waitKey(100) & 0xFF
+            ans = chr(k) if k < 255 else ""
+        cv2.destroyAllWindows()
+    print(f"jaw direction: base {ans}", flush=True)
     pose = arm.pose()
     (out / f"pivot_{a.arm}_jaw.json").write_text(json.dumps({"pose": [float(v) for v in pose],
                                                              "jaw_dir_base": [1, 0, 0] if ans == "x" else [0, 1, 0]}))
