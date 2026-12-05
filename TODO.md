@@ -106,3 +106,23 @@ You run every `sudo` and hardware command.
   `stream.request`; `calib_core.Cam` opens all three at 1920x1200 per eye. `record_h264.py`: H.264 30.0 fps x3, real
   3840x1200, every frame decodes (`runs/rec/20261204_200551`). Details: `piper_rig/CAMERAS.md`.
   Unconfirmed: board.json says 270.0 mm / 5.0 mm, the runbook's example numbers: measured or copied?
+
+## Audit vs official guides (2026-12-05; AgileX pyAgxArm/piper_sdk/agx_arm_urdf docs, Anthropic docs/AUP, OpenCV)
+- [x] tcp_m 0.1425 (official Piper X URDF + TCP example; was 0.136 from the plain-Piper URDF). Jaws along flange x:
+  Piper X URDF agrees with the wrist camera. End pose = flange (link6), no TCP offset in the controller.
+- [x] Plan client $: `total_cost_usd` is cumulative per session; was summed per call (cap hit at "$11", real $1.26).
+- [ ] F6 Crash (collision) protection rating reads 0 on all 12 joints = no collision detection (pyAgxArm: 0 = off;
+  higher = more sensitive, piper_sdk wording ambiguous). Auto mode runs without it. Decide a level (set_crash_protection_rating),
+  test it gently, log it.
+- [ ] F7 Usage Policy (anthropic.com/legal/aup, High-risk Physical Actions): a qualified person watches and can stop at any
+  time; equipment holds a safe state on intervention or lost connection; limits enforced outside model output (rig.py: yes).
+  RUN-click mode = reviewed commands; auto mode needs the watcher + STOP. Check: arms hold when the claude process dies.
+- [ ] F8 Software stop/disable: `disable()`/`reset()` drop raised joints; `electronic_emergency_stop()` sinks slowly
+  (piper_api.md). Our STOP never calls them (arm holds); power-off = arm falls: support it first.
+- [ ] F9 Plan login for automation: consumer terms allow OAuth for "ordinary, individual use" of Claude Code; products
+  should use an API key. Personal use on own machine is not a listed ban (inference). Long runs: API key is the safe route.
+- [ ] Gripper stroke set to 0.1 m on both arms (max_range_config); we cap at 0.07 (TODO V4: can raise to 0.10).
+- [ ] pyAgxArm firmware profile: we use PiperFW.DEFAULT; official says V189 for S-V1.8-9+ (adds IK feedback). Low risk.
+- [ ] Compare get_flange_pose() with fk(joints) on the real arms once (confirms the frame used for hand-eye).
+- [ ] External camera: only f from one view (valid per Zhang n=1, unvalidated); redo with >= 10 tilted views if pixel->3-D needed.
+- Read on both arms (2026-12-05): joint-limit clamping in SDK OFF; flange limits 1.0 m/s, 0.25 rad/s, 1.5 m/s2, 0.3 rad/s2.
