@@ -16,6 +16,7 @@ Keys: SPACE capture | x delete last capture | q finish | c close gripper (pivot,
 import argparse
 import json
 import os
+import sys
 import time
 
 import cv2
@@ -34,6 +35,7 @@ ap.add_argument("--speed", type=int, default=10, help="jog speed percent (max 20
 ap.add_argument("--box-cm", type=float, default=20.0, help="jog box half-size around the start pose")
 ap.add_argument("--min-corners", type=int, default=12)
 ap.add_argument("--max-rms-px", type=float, default=1.0)
+ap.add_argument("--no-others", action="store_true", help="do not show the other cameras beside the main view")
 a = ap.parse_args()
 if a.mode == "intrinsics" and not a.cam:
     ap.error("intrinsics needs --cam")
@@ -44,6 +46,50 @@ if a.mode == "pivot" and a.corner is None:
 if a.speed > 20:
     ap.error("--speed above 20 % is refused (safety.speed_percent_max)")
 cc.need_display()
+
+
+def confirm_in_window(name):
+    """--move without a terminal: ENTER in this window enables the arm, q / ESC quits. Nothing moves before."""
+    img = np.zeros((360, 1100, 3), np.uint8)
+    for k, (t, c) in enumerate([("--move: the arm will be ENABLED and hold its pose.", (255, 255, 255)),
+                                ("E-STOP IN YOUR HAND.", (0, 0, 255)),
+                                ("ENTER (in this window) = enable    q / ESC = quit, nothing moves", (0, 255, 255))]):
+        cv2.putText(img, t, (30, 90 + 90 * k), cv2.FONT_HERSHEY_SIMPLEX, 1.0, c, 2)
+    while True:
+        cv2.imshow(name, img)
+        k = cv2.waitKey(50) & 0xFF
+        if k in (13, 10):
+            print("enabled from the window (ENTER)", flush=True)
+            cv2.destroyWindow(name)
+            return
+        if k in (ord("q"), 27):
+            raise SystemExit("not confirmed in the window: nothing moved")
+
+
+def with_others(disp):
+    """The main view, and every other camera stacked small on its right (labels only, no detection)."""
+    if not others:
+        return disp
+    h = disp.shape[0]
+    th = h // len(others)
+    tiles = []
+    for c, cam in others.items():
+        try:
+            f = cam.read()
+            t = cv2.resize(f, (int(f.shape[1] * th / f.shape[0]), th))
+        except RuntimeError as e:
+            t = np.zeros((th, int(th * 1.6), 3), np.uint8)
+            cv2.putText(t, str(e)[:40], (10, th // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+        cv2.putText(t, c, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
+        tiles.append(t)
+    w = max(t.shape[1] for t in tiles)
+    col = np.zeros((h, w, 3), np.uint8)
+    for k, t in enumerate(tiles):
+        col[k * th:k * th + t.shape[0], :t.shape[1]] = t
+    out = np.hstack([disp, col])
+    if out.shape[1] > 1900:                     # the Jetson screen is 1920 wide
+        out = cv2.resize(out, None, fx=1900 / out.shape[1], fy=1900 / out.shape[1])
+    return out
 
 cal = cc.load_calib()
 bcfg = cc.load_board_cfg()
@@ -65,6 +111,15 @@ cams = {view_cam: cc.Cam(cal["cameras"][view_cam]["device"], cal["cameras"][view
 ext_ok = a.mode == "handeye" and not str(cal["cameras"]["external"]["device"]).startswith("FILL_ME")
 if ext_ok:
     cams["external"] = cc.Cam(cal["cameras"]["external"]["device"], cal["cameras"]["external"]["stream"])
+others = {}                                   # view only: every other camera, small, beside the main view
+if not a.no_others:
+    for c in cc.CAMS:
+        if c in cams or str(cal["cameras"][c]["device"]).startswith("FILL_ME"):
+            continue
+        try:
+            others[c] = cc.Cam(cal["cameras"][c]["device"], cal["cameras"][c]["stream"])
+        except RuntimeError as e:                 # a view-only feed must never stop a calibration
+            print(f"{c}: not shown ({e})")
 K = D = None
 if a.mode == "handeye":
     if cal["cameras"][view_cam]["intrinsics"].get("K") is not None:
@@ -78,7 +133,10 @@ if a.mode != "intrinsics":
     arm = cc.open_arm(cal["arms"][a.arm]["can"])
     if a.move:
         print("--move: the arm will be ENABLED and hold its pose. E-stop in reach. Enter to continue, Ctrl+C to stop.")
-        input()
+        if sys.stdin.isatty():
+            input()
+        else:                                     # started without a terminal: the operator confirms in the window
+            confirm_in_window(f"{a.mode}_{a.arm}")
         jog = cc.Jog(arm, a.speed, a.box_cm / 100, z_floor_drop_m=a.box_cm / 100)
 
 msg = "SPACE capture, x delete last, q finish" + ("" if jog is None else " | " + jog.HELP)
@@ -158,7 +216,8 @@ try:
         disp = cv2.resize(cc.draw(img, det, txt, col), None, fx=0.6, fy=0.6)
         if a.mode == "intrinsics" or (a.mode == "handeye" and K is None):
             disp = coverage(disp, img.shape)
-        cv2.imshow(tag, show(disp))
+        disp = with_others(show(disp))
+        cv2.imshow(tag, disp)
         if os.environ.get("CAPTURE_DUMP"):                       # test: save what the operator sees
             cv2.imwrite(os.environ["CAPTURE_DUMP"], disp)
         k = cv2.waitKey(30) & 0xFF
@@ -217,7 +276,7 @@ try:
         say(f"CAPTURED #{rec['i']}" + (f"  corners {len(rec[view_cam]['ids'])}" if view_cam in rec else "") +
             f"  ({len(rows)} total)", True)
 finally:
-    for c in cams.values():
+    for c in list(cams.values()) + list(others.values()):
         c.close()
     cv2.destroyAllWindows()
 
