@@ -128,11 +128,97 @@ def to_world(p_cam, T_world_cam):
     return T[:3, :3] @ np.asarray(p_cam, float) + T[:3, 3]
 
 
-def demo():
-    """Synthetic: a textured plane 0.6 m in front of a 40 mm pair (reference = RIGHT lens, as on our units), the
-    stereo block made by stereo_calib.solve; point() must give the plane depth within 1 %, an edge must be refused."""
+def _rpy_to_R(r, p, y):
+    """R = Rz(y) Ry(p) Rx(r): pyAgxArm convention (same formula as rig.py and piper_rig/rig_calib.py)."""
+    cr, sr, cp, sp, cy, sy = np.cos(r), np.sin(r), np.cos(p), np.sin(p), np.cos(y), np.sin(y)
+    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                     [-sp, cp * sr, cp * cr]])
+
+
+def _T(R, t):
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, t
+    return T
+
+
+CALIB = os.path.expanduser(os.environ.get("PIPER_RIG_CALIB", "~/piper_rig_data/calibration.json"))
+
+
+class WristDepth:
+    """Runtime depth for Claude's `deproject` (FR3 kosha_real cmd_deproject): when the pictures are taken, take() keeps
+    each wrist camera's full side-by-side frame and its arm's flange pose (a snapshot); deproject(arm, u, v) turns a
+    pixel of the picture Claude saw (any size: scaled to the 1920x1200 eye) into a world point:
+    T_world_base (calibration: base_xyz_m, base_yaw_deg; tilt ignored like rig.py) @ T_base_flange (snapshot pose)
+    @ T_flange_camera (hand-eye) @ stereo point. The disparity is computed once per snapshot, on the first deproject."""
+
+    def __init__(self, cal, rig=None, scale=0.5, engine="auto"):
+        self.cal, self.sd, self.T_fc, self.snap = cal, {}, {}, {}
+        for arm in ("left", "right"):
+            c = cal.get("cameras", {}).get(f"{arm}_wrist") or {}
+            T = (c.get("extrinsics") or {}).get("T_flange_camera")
+            if c.get("stereo") and T is not None:
+                self.sd[arm] = StereoDepth(c, scale=scale, engine=engine)
+                self.T_fc[arm] = np.asarray(T, float)
+        if not self.sd:
+            raise RuntimeError("no wrist camera has both a stereo block and a hand-eye in the calibration file")
+        if rig is not None:       # grasp/goto use rig.json's bases: a stale rig.json would put depth points elsewhere
+            for arm in self.sd:
+                a = cal["arms"][arm]
+                dp = np.linalg.norm(np.asarray(a["base_xyz_m"], float) - rig.arms[arm]["p"])
+                dy = abs(np.degrees(np.arctan2(rig.arms[arm]["R"][1, 0], rig.arms[arm]["R"][0, 0])) - a["base_yaw_deg"])
+                if dp > 1e-3 or dy > 0.01:
+                    raise RuntimeError(f"rig.json {arm} base differs from the calibration file ({dp * 1000:.1f} mm, "
+                                       f"{dy:.2f} deg): regenerate rig.json (piper_rig/rig_calib.py claude -o rig.json)")
+        self.engine = next(iter(self.sd.values())).engine
+
+    @classmethod
+    def from_file(cls, path=CALIB, rig=None, **kw):
+        import json
+        with open(path) as f:
+            return cls(json.load(f), rig=rig, **kw)
+
+    def T_world_camera(self, arm, flange_pose):
+        a = self.cal["arms"][arm]
+        Twb = _T(_rpy_to_R(0.0, 0.0, np.radians(a["base_yaw_deg"])), np.asarray(a["base_xyz_m"], float))
+        Tbf = _T(_rpy_to_R(*flange_pose[3:6]), np.asarray(flange_pose[:3], float))
+        return Twb @ Tbf @ self.T_fc[arm]
+
+    def take(self, arm, full_bgr, flange_pose, shown_wh):
+        """Snapshot at picture time: full side-by-side BGR frame (or None), flange pose, size of the picture sent."""
+        if arm in self.sd:
+            self.snap[arm] = {"full": full_bgr, "pose": np.asarray(flange_pose, float), "shown": tuple(shown_wh),
+                              "disp": None}
+
+    def deproject(self, arm, u, v):
+        if arm not in self.sd:
+            return {"status": "no_depth", "error": f"the {arm} wrist camera has no depth calibration"}
+        s = self.snap.get(arm)
+        if s is None:
+            return {"status": "no_depth", "error": f"no {arm} wrist picture taken yet"}
+        W, H = s["shown"]
+        if not (0 <= u < W and 0 <= v < H):
+            return {"status": "error", "error": f"pixel ({u}, {v}) outside the {W}x{H} {arm} wrist picture"}
+        sd = self.sd[arm]
+        full = s["full"]
+        if full is None or full.shape[1] != 2 * sd.size[0] or full.shape[0] != sd.size[1]:
+            return {"status": "no_depth", "error": "the camera did not deliver its full two-eye frame"}
+        if s["disp"] is None:
+            s["disp"] = sd.compute(full)
+        sd.disp = s["disp"]
+        ex, ey = (u + 0.5) * sd.size[0] / W - 0.5, (v + 0.5) * sd.size[1] / H - 0.5
+        p, why = sd.point(ex, ey)
+        if p is None:
+            return {"status": "no_depth", "error": why}
+        pw = to_world(p, self.T_world_camera(arm, s["pose"]))
+        return {"status": "ok", "x": round(float(pw[0]), 3), "y": round(float(pw[1]), 3), "z": round(float(pw[2]), 3),
+                "camera_distance_m": round(float(np.linalg.norm(p)), 3)}
+
+
+def synthetic_scene(W=960, H=600):
+    """A textured plane (d 32 px) with a nearer box in the left third (d 44 px) seen by a 40 mm pair whose reference
+    eye is the RIGHT lens (as on our units). -> (camera cfg with a stereo block, full gray frame, Z plane, Z box, K)."""
     rng = np.random.default_rng(0)
-    W, H = 960, 600
     K = np.array([[500.0, 0, W / 2], [0, 500, H / 2], [0, 0, 1]])
     B = 0.04
     cfg = {"stream": {"eye": "left", "width": 2 * W, "height": H, "layout": "side_by_side"},
@@ -148,7 +234,14 @@ def demo():
     dd = np.where(xs < W // 3 + d2, d2, d1)               # reference = right lens: ref x shows up at x + d in the other eye
     for y in range(H):
         oth[y] = tex[y, np.clip(xs - dd + 100, 0, W + 199)]
-    full = np.hstack([ref, oth])
+    return cfg, np.hstack([ref, oth]), Z1, Z2, K
+
+
+def demo():
+    """Synthetic scene (synthetic_scene); point() must give the plane and box depth within 1 %, an edge must be
+    refused, never blended."""
+    cfg, full, Z1, Z2, K = synthetic_scene()
+    W = cfg["stereo"]["size"][0]
     used = []
     for engine in ("auto", "opencv"):
         sd = StereoDepth(cfg, scale=1.0, max_disp=128, engine=engine)

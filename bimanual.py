@@ -1,9 +1,10 @@
 """Claude's commands on the two Piper X arms: the briefing, the tool declarations and their execution.
 
-Port of the FR3 "google" flow (kosha_real/baseline/briefing.py + harness.py: goto, move_by, rotate_by, look_at, grasp,
-place, open/close_gripper, home, done) with an `arm` argument. Not ported: deproject/mark_points/constrain/move_along/
-plan_constrain/exec_plan/adjust_eef/place_until_contact/move_until_contact, because they need depth, named 3D points,
-cuRobo or contact sensing, which this rig does not have yet.
+Port of the FR3 "google" flow (kosha_real/baseline/briefing.py + harness.py: goto, move_by, rotate_by, look_at,
+deproject, grasp, place, open/close_gripper, home, done) with an `arm` argument. deproject uses the wrist cameras'
+stereo depth (depth_stereo.WristDepth: a snapshot taken with the pictures). Not ported: mark_points/constrain/
+move_along/plan_constrain/exec_plan/adjust_eef/place_until_contact/move_until_contact (named 3D points, cuRobo,
+contact sensing).
 
 Every motion is cut into short steps (rig.path); every step of the moving arm is checked against the safety limits
 with the other arm standing still (rig.violations) BEFORE anything moves; a refused command moves nothing. Multi-step
@@ -46,6 +47,11 @@ TOOLS = [
     _f("look_at", "Hover one arm's wrist camera 25 cm above a point (lower if the arm's box top is closer), looking "
                   "straight down (yaw 0), to inspect it.",
        {"arm": ARM, "x": _N, "y": _N, "z": _N}, ("arm", "x", "y", "z")),
+    _f("deproject", "Return the world point (x, y, z in metres) of the surface seen at pixel (u, v) of that arm's LAST "
+                    "wrist picture (u = column from the left edge, v = row from the top, in the picture as you received "
+                    "it). Moves nothing. Status no_depth (with the reason) when that pixel has no reliable depth.",
+       {"arm": ARM, "u": dict(_N, description="pixel column in the wrist picture"),
+        "v": dict(_N, description="pixel row in the wrist picture")}, ("arm", "u", "v")),
     _f("grasp", "Open, approach the pinch point from 10 cm back along the gripper direction, close, check the grip, "
                 "lift 10 cm. Status grasp_failed if the jaws close on nothing. yaw_deg default: the current heading; "
                 "pitch_deg default 90 (top-down).",
@@ -96,9 +102,7 @@ COMMANDS THAT DO SEVERAL STEPS (the whole sequence is checked before anything mo
 WHAT YOU SEE AFTER EVERY COMMAND
 - Three pictures, in this order: the external camera ({external_note}), the left wrist camera and the right wrist
   camera (each on its gripper, looking along the fingers).
-- The cameras are NOT calibrated: there is no depth and no grid. Estimate where objects are from the pictures, using
-  the grippers as rulers: obs.json gives each pinch point exactly. Approach in steps: move above the object, look at
-  that arm's wrist picture, correct with move_by, then descend.
+{seeing}
 - obs.json: status of your last command and, for each arm, the pinch point (x, y, z), yaw_deg, pitch_deg, gripper
   opening in cm and whether something is held; and the distance between the grippers.
 - The world is frozen while you think. Each command runs to completion before you see the result.{dry}
@@ -116,11 +120,26 @@ STATUS VALUES
   position or heading.
 - not_reached: the arm did not reach the target in time; obs.json says where it stopped.
 - error: the command was malformed; nothing moved.
+- no_depth: deproject found no reliable depth at that pixel (the reason is given). Pick another pixel or look closer.
 - A collision, an emergency stop or an arm fault ends the attempt; the operator decides.
 
 OUTPUT FORMAT
 Every turn: one short sentence saying what you observe and what you will do, then exactly ONE function call.
 Call done() only when the task is finished. Calling done() early ends the attempt as a failure."""
+
+NO_DEPTH = """- The cameras give no depth and no grid. Estimate where objects are from the pictures, using the grippers as
+  rulers: obs.json gives each pinch point exactly. Approach in steps: move above the object, look at that arm's wrist
+  picture, correct with move_by, then descend."""
+
+DEPTH = """- The WRIST cameras measure depth: deproject(arm, u, v) gives the world point (x, y, z) of the surface at pixel
+  (u, v) of that arm's last wrist picture. The yellow rulers on the top and left edges of each wrist picture are in
+  these pixels. The external camera has no depth (overview only).
+- Before grasp or place, deproject a pixel in the middle of the target's top surface (not on its edge, not on clear
+  or shiny plastic, which may give no_depth) and use that x, y. The answer is the visible surface: for a top-down grasp
+  put the pinch point about 2 cm below the top of a small part (a bottle cap or neck), lower for a big object. Check
+  the answer against obs.json (the pinch points are exact) and against the picture before you move.
+- deproject moves nothing. You may send several deprojects in one turn (they count as commands); their answers come
+  in the next message. To see the target better first: look_at a point above it, then deproject in the new picture."""
 
 DRY = ("\n- DRY RUN: the arms do NOT really move, so the pictures will not change; obs.json shows where the arms would be. "
        "Act as if they moved.")
@@ -132,13 +151,13 @@ BATCH = """
 
 BATCHES (this run)
 - Each turn you may send 1 to {batch} commands. They run in order with no new pictures in between; the batch stops at
-  the first command whose status is not ok (the rest report not_run). Pictures and obs.json come after the batch.
+  the first command whose status is not ok or no_depth (the rest report not_run). Pictures and obs.json come after the batch.
 - Batch only steps that do not need a look in between (e.g. move above the target, descend, close the gripper, lift).
   Send one command when the next step depends on what the wrist camera will show.
 - Each command counts toward the {max_moves}-command limit."""
 
 
-def first_turn_text(rig, task, max_moves, dry=False, batch=1):
+def first_turn_text(rig, task, max_moves, dry=False, batch=1, depth=False):
     c, A = rig.c, rig.arms
 
     def rng(a, i):
@@ -154,6 +173,7 @@ def first_turn_text(rig, task, max_moves, dry=False, batch=1):
         flange_min_cm=c["flange_min_above_table_m"] * 100, move_by_cm=c["max_move_by_m"] * 100, rot_deg=c["max_rotate_deg"],
         reach_m=c["reach_m"], sideways_cm=c["transit_sideways_m"] * 100, transit_z=tz,
         arrive_mm=c["arrive_mm"], arrive_deg=c["arrive_deg"], external_note=c.get("external_cam_note", "fixed camera"), dry=DRY if dry else "",
+        seeing=DEPTH if depth else NO_DEPTH,
         max_moves=max_moves)
     if batch > 1:
         rules = (rules.replace("on a real table, one command at a time.", "on a real table.")
@@ -166,8 +186,9 @@ class Bimanual:
     """arms: {"left": arm, "right": arm} with pose(), gripper_width(), move_pose(pose), set_gripper(w, force), status()
     (hw.PiperX or hw.FakeArm). confirm(text) -> "go" | "skip" | "stop" is asked before every motion (None = never)."""
 
-    def __init__(self, rig, arms, confirm=None, sleep=time.sleep, poll_s=0.05):
+    def __init__(self, rig, arms, confirm=None, sleep=time.sleep, poll_s=0.05, depth=None):
         self.rig, self.arms, self.confirm, self.sleep, self.poll_s = rig, arms, confirm, sleep, poll_s
+        self.depth = depth           # depth_stereo.WristDepth or None (deproject then answers no_depth)
         self.start = {a: self.tool(a) for a in ("left", "right")}
         self.holding = {"left": None, "right": None}
         self.stopped = None          # set when the episode must end (fault, operator stop)
@@ -388,6 +409,12 @@ class Bimanual:
             return "ok"
         self.holding[arm] = bool(w > self.rig.c["holding_min_m"])
         return "ok" if self.holding[arm] else "grasp_failed"
+
+    def cmd_deproject(self, arm, u, v):
+        """FR3 cmd_deproject on the wrist stereo depth; reads the snapshot taken with the last pictures, moves nothing."""
+        if self.depth is None:
+            return {"status": "no_depth", "error": "depth is not set up on this run: estimate from the pictures"}
+        return self.depth.deproject(arm, u, v)
 
     def cmd_open_gripper(self, arm, width_cm=None):
         arm = self._arm(arm)

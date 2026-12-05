@@ -42,7 +42,7 @@ class Controller:
             self.arms, enabled = rc.fake_arms(self.rig), True
         else:
             self.arms, enabled = {k: hw.PiperX(channel=self.rig.arms[k]["can"]) for k in ("left", "right")}, False
-        self.bm = bm_.Bimanual(self.rig, self.arms, confirm=self.confirm)
+        self.bm = bm_.Bimanual(self.rig, self.arms, confirm=self.confirm, depth=rc.make_depth(a, self.rig))
         if a.provider == "plan":
             import claude_cli_client
             client = claude_cli_client.Client(a.model, batch=a.batch)
@@ -305,6 +305,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--robot", choices=["fake", "piper"], default="piper")
     ap.add_argument("--cams", choices=["synthetic", "live"], default="live")
+    ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
+                    help="wrist stereo depth for deproject (live cameras; needs stereo + hand-eye in the calibration file)")
     ap.add_argument("--rig", default=str(HERE / "rig.json"))
     ap.add_argument("--provider", choices=["plan", "api"], default="plan")
     ap.add_argument("--model", default="claude-opus-5-5")

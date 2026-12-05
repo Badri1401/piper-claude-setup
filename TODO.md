@@ -136,7 +136,9 @@ You run every `sudo` and hardware command.
 - [x] Left hand-eye re-solved from s3 (camera turned 36 deg / ~3 cm on the flimsy mount): 23 mm / 0.7 deg, LOO 8.9 mm, accepted.
 - [x] DreamZero told (message to session piper-claude-setup-b2, not yet read): new calibration, flags, speed 10 % first.
 - [ ] Tighten the left wrist camera mount (operator); after any knock re-check: `capture.py handeye --arm left` + `solve.py handeye`.
-- [ ] Wire depth into the runtime: LiveCams full side-by-side frames + FR3 deproject / mark_points / adjust_eef commands.
+- [x] Depth in the runtime: `deproject(arm, u, v)` (FR3) on the wrist stereo, snapshot with the pictures, pixel rulers;
+  offline test t_deproject. NOT yet tried on the live cameras: first check = deproject the bare table, z must be ~0.
+- [ ] FR3 mark_points / adjust_eef (named 3-D points) on top of deproject.
 - [ ] External camera stereo FAILS (one fixed view, rows off 42 px): skip (wrist depth + look_at) or moving-board captures.
 - [ ] Restart `web_control.py` and retry "put the coke bottle into the tape hole" (last: 30 cmds, 4 grasp_failed, no success).
 - [ ] `jetson/can_scripts/can_config.sh` port map: 1-2.4.3 = can_left, 1-2.4.2 = can_right.

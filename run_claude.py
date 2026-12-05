@@ -71,10 +71,34 @@ class Usage:
                 "cost_usd": round(self.cost, 4)}
 
 
-def jpeg_b64(rgb, width, q=85):
+def shrink(rgb, width):
     h, w = rgb.shape[:2]
-    if w > width:
-        rgb = cv2.resize(rgb, (width, round(h * width / w)), interpolation=cv2.INTER_AREA)
+    return cv2.resize(rgb, (width, round(h * width / w)), interpolation=cv2.INTER_AREA) if w > width else rgb
+
+
+def ruler(rgb, step=50, label=100):
+    """Pixel rulers on the top and left edges (yellow ticks every `step` px, numbers every `label` px), in the
+    picture's own pixels: Claude reads deproject's (u, v) off them. Returns a copy; size unchanged."""
+    img = np.ascontiguousarray(rgb).copy()
+    h, w = img.shape[:2]
+    col, dark = (255, 230, 0), (0, 0, 0)
+    for x in range(0, w, step):
+        n = 10 if x % label == 0 else 5
+        cv2.line(img, (x, 0), (x, n), dark, 3); cv2.line(img, (x, 0), (x, n), col, 1)
+        if x and x % label == 0:
+            for c, th in ((dark, 3), (col, 1)):
+                cv2.putText(img, str(x), (x + 2, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.4, c, th, cv2.LINE_AA)
+    for y in range(0, h, step):
+        n = 10 if y % label == 0 else 5
+        cv2.line(img, (0, y), (n, y), dark, 3); cv2.line(img, (0, y), (n, y), col, 1)
+        if y and y % label == 0:
+            for c, th in ((dark, 3), (col, 1)):
+                cv2.putText(img, str(y), (12, y + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, c, th, cv2.LINE_AA)
+    return img
+
+
+def jpeg_b64(rgb, width, q=85):
+    rgb = shrink(rgb, width)
     ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, q])
     raw = buf.tobytes()
     return base64.b64encode(raw).decode(), raw
@@ -122,10 +146,19 @@ def run(bm, cams, client, cfg, out, log=print, label=None, sleep=time.sleep):
                     raise
                 sleep(min(60, 2 ** i * cfg.backoff_s))
 
+    depth = getattr(bm, "depth", None)
+
     def pictures(tag):
         items = []
         for k in KEYS:
-            b64, raw = jpeg_b64(np.asarray(cams.read(k), np.uint8), cfg.img_width)
+            img = shrink(np.asarray(cams.read(k), np.uint8), cfg.img_width)
+            arm = k.split("_")[0] if k.endswith("_wrist") else None
+            if depth is not None and arm in depth.sd:
+                # snapshot for deproject: the full two-eye frame and the flange pose of this picture (arm is still)
+                full = cams.read_full(k) if hasattr(cams, "read_full") else None
+                depth.take(arm, full, bm.arms[arm].pose(), (img.shape[1], img.shape[0]))
+                img = ruler(img)
+            b64, raw = jpeg_b64(img, cfg.img_width)
             (out / "moves" / f"{tag}_{k}.jpg").write_bytes(raw)
             items += [{"type": "text", "text": f"Picture: {LABELS[k]}"},
                       {"type": "image", "mime_type": "image/jpeg", "data": b64}]
@@ -138,7 +171,7 @@ def run(bm, cams, client, cfg, out, log=print, label=None, sleep=time.sleep):
            "moves": 0, "turns": 0, "invalid": 0, "usage": None, "answer_s": [], "commands": []}
     obs = bm.obs("start")
     pic = "00"
-    inp = [{"type": "text", "text": bm_.first_turn_text(bm.rig, cfg.task, cfg.max_moves, cfg.dry, cfg.batch)}, *pictures(pic),
+    inp = [{"type": "text", "text": bm_.first_turn_text(bm.rig, cfg.task, cfg.max_moves, cfg.dry, cfg.batch, depth=depth is not None)}, *pictures(pic),
            {"type": "text", "text": "obs.json: " + json.dumps(obs)}]
     prev, invalid, move, t_att = None, 0, 0, time.time()
     moves_f = open(out / "moves.jsonl", "w")
@@ -203,7 +236,7 @@ def run(bm, cams, client, cfg, out, log=print, label=None, sleep=time.sleep):
                     end = bm.stopped
                 elif invalid >= 3:
                     end = "invalid_x3"
-                elif o["status"] != "ok":
+                elif o["status"] not in ("ok", "no_depth"):         # no_depth moved nothing: the batch goes on
                     end = "batch_break"                          # ends only this batch: Claude looks again
             if end is not None and end != "batch_break":
                 att["end"] = end; break
@@ -228,6 +261,20 @@ def run(bm, cams, client, cfg, out, log=print, label=None, sleep=time.sleep):
     log(f"end: {att['end']} after {att['moves']} moves, {usage.calls} calls, input {usage.inp:,} (cached {usage.cached:,}), "
         f"output {usage.out:,}, api ${usage.cost:.2f}, {att['wall_s']} s, success={att['success']} | {out}")
     return att
+
+
+def make_depth(a, rig, log=lambda m: print(m, file=sys.stderr)):
+    """Wrist stereo depth for deproject (live cameras only; --no-depth turns it off). None if not available."""
+    if a.cams != "live" or not getattr(a, "depth", True):
+        return None
+    try:
+        import depth_stereo
+        d = depth_stereo.WristDepth.from_file(rig=rig)
+        log(f"depth: deproject on the {' and '.join(d.sd)} wrist camera(s) ({d.engine})")
+        return d
+    except Exception as e:  # noqa: BLE001
+        log(f"depth OFF: {type(e).__name__}: {e}")
+        return None
 
 
 def ask_operator(bar_holder):
@@ -259,6 +306,8 @@ def main():
     ap.add_argument("--execute", action="store_true", help="piper: really move the arms (default: dry run)")
     ap.add_argument("--confirm", choices=["each", "none"], default="each", help="with --execute: Enter before every motion")
     ap.add_argument("--cams", choices=["synthetic", "live"], default="synthetic")
+    ap.add_argument("--depth", action=argparse.BooleanOptionalAction, default=True,
+                    help="wrist stereo depth for deproject (live cameras; needs stereo + hand-eye in the calibration file)")
     ap.add_argument("--rig", default=str(HERE / "rig.json"))
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--provider", choices=["plan", "api"], default="plan",
@@ -308,7 +357,7 @@ def main():
             for k, arm in real.items():
                 w = arm.gripper_width()           # 0.0 = closed is a real reading, only None means unknown
                 arms[k] = hw.FakeArm(pose0=tuple(arm.pose()), width0=rig.c["gripper_open_m"] if w is None else w)
-    bm = bm_.Bimanual(rig, arms, confirm=confirm)
+    bm = bm_.Bimanual(rig, arms, confirm=confirm, depth=make_depth(a, rig))
     cfg = Config(task=a.task, model=a.model, effort=a.effort, max_moves=a.max_moves, max_api_usd=a.max_api_usd,
                  hedge_s=a.hedge_s, dry=dry)
     (out / "config.json").write_text(json.dumps(asdict(cfg), indent=1))

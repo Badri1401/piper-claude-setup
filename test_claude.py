@@ -14,6 +14,7 @@
    beta header, tools, images, tool_result, output_config, cache_control, fallbacks) and response parsing
 7. FR3 macros (grasp, place, look_at): order of the commanded poses, holding by jaw gap, yaw + 180 retry, transit
    height while holding, "already there" no-op, refusals with zero motion, one operator question per macro
+8. deproject on synthetic wrist stereo: pixel -> world point through base, flange pose and hand-eye; snapshot in the loop
 """
 import json
 import runpy
@@ -599,9 +600,90 @@ def t_macro_refusals():
     assert {"grasp", "place", "look_at"} <= bm_.MOTION and {t["name"] for t in bm_.TOOLS} >= {"grasp", "place", "look_at"}
 
 
+def _depth_rig():
+    """WristDepth on the synthetic stereo scene: left wrist only, camera turned and offset on the flange, base turned."""
+    import cv2
+    cfg, full, Z1, Z2, K = depth_stereo.synthetic_scene()
+    T_fc = np.eye(4)
+    T_fc[:3, :3] = depth_stereo._rpy_to_R(0.1, -0.2, 0.3)
+    T_fc[:3, 3] = [0.02, -0.07, 0.05]
+    cal = {"arms": {"left": {"base_xyz_m": RIG.arms["left"]["p"].tolist(),
+                             "base_yaw_deg": float(np.degrees(np.arctan2(RIG.arms["left"]["R"][1, 0], RIG.arms["left"]["R"][0, 0])))},
+                    "right": {"base_xyz_m": RIG.arms["right"]["p"].tolist(), "base_yaw_deg": 0.0}},
+           "cameras": {"left_wrist": {**cfg, "extrinsics": {"T_flange_camera": T_fc.tolist()}},
+                       "right_wrist": {"stream": cfg["stream"], "intrinsics": cfg["intrinsics"]}}}   # no stereo
+    return cal, cv2.cvtColor(full, cv2.COLOR_GRAY2BGR), Z1, K
+
+
+def t_deproject():
+    """deproject (FR3 cmd_deproject on wrist stereo): a pixel of the picture Claude saw (640 wide) -> the world point
+    through base, snapshot flange pose and hand-eye; moves nothing and asks nothing; errors are worded; rig.json with
+    another base is refused; the loop takes the snapshot with the pictures and draws the pixel rulers."""
+    cal, full, Z1, K = _depth_rig()
+    d = depth_stereo.WristDepth(cal, rig=RIG, scale=1.0)
+    asked = []
+    _, arms, b = make(confirm=lambda t: asked.append(t) or "go")
+    b.depth = d
+    assert b.execute("deproject", {"arm": "left", "u": 300, "v": 200})["status"] == "no_depth"      # no picture yet
+    pose = arms["left"].pose()
+    d.take("left", full, pose, (640, 400))
+    u, v = 467, 200                                    # 640x400 picture -> eye (700.25, 299.75): on the plane
+    o = b.execute("deproject", {"arm": "left", "u": u, "v": v})
+    ex, ey = (u + 0.5) * 1.5 - 0.5, (v + 0.5) * 1.5 - 0.5
+    pc = np.array([(ex - K[0, 2]) * Z1 / K[0, 0], (ey - K[1, 2]) * Z1 / K[1, 1], Z1])
+    want = depth_stereo.to_world(pc, d.T_world_camera("left", pose))
+    got = np.array([o["x"], o["y"], o["z"]])
+    assert o["status"] == "ok" and np.linalg.norm(got - want) < 0.01 * Z1 + 1e-3, (o, want)
+    # the same world point through rig.py's own base transform (the frame grasp uses)
+    A = RIG.arms["left"]
+    pf_world = A["R"] @ pose[:3] + A["p"]
+    Twf = d.T_world_camera("left", pose) @ np.linalg.inv(np.asarray(cal["cameras"]["left_wrist"]["extrinsics"]["T_flange_camera"]))
+    assert np.allclose(Twf[:3, 3], pf_world, atol=1e-9) and np.allclose(Twf[:3, :3], A["R"] @ rg.rpy_to_R(*pose[3:6]), atol=1e-9)
+    assert asked == [] and sent(arms) == {"left": 0, "right": 0}
+    assert "deproject" not in bm_.MOTION and "deproject" in {t["name"] for t in bm_.TOOLS}
+    assert b.execute("deproject", {"arm": "left", "u": 640, "v": 10})["status"] == "error"
+    assert b.execute("deproject", {"arm": "right", "u": 10, "v": 10})["status"] == "no_depth"     # no stereo on right
+    d.take("left", full[:, :960], pose, (640, 400))                                            # one eye only
+    assert "two-eye" in b.execute("deproject", {"arm": "left", "u": u, "v": v})["error"]
+    b.depth = None
+    assert b.execute("deproject", {"arm": "left", "u": u, "v": v})["status"] == "no_depth"
+    cal2 = json.loads(json.dumps(cal)); cal2["arms"]["left"]["base_xyz_m"][0] += 0.01
+    try:
+        depth_stereo.WristDepth(cal2, rig=RIG, scale=1.0)
+        raise AssertionError("a rig.json base that differs from the calibration must be refused")
+    except RuntimeError as e:
+        assert "regenerate rig.json" in str(e)
+    # briefing
+    t_on = bm_.first_turn_text(RIG, "x", 10, depth=True)
+    t_off = bm_.first_turn_text(RIG, "x", 10)
+    assert "deproject(arm, u, v)" in t_on and "no depth and no grid" not in t_on and "no depth and no grid" in t_off
+    # loop: snapshot with the pictures (full frame + pose), rulers on the left wrist picture only, answer returned
+    class Cams(hw.Synthetic):
+        def read(self, key):
+            return np.full((1200, 1920, 3), 90, np.uint8)
+
+        def read_full(self, key):
+            return full if key == "left_wrist" else None
+    _, arms, b = make()
+    b.depth = depth_stereo.WristDepth(cal, rig=RIG, scale=1.0)
+    out = Path(tempfile.mkdtemp(prefix="pcs_test_"))
+    cl = Script([[("deproject", {"arm": "right", "u": 5, "v": 5}), ("deproject", {"arm": "left", "u": u, "v": v})],
+                 [("done", {})]])
+    att = rc.run(b, Cams(rc.KEYS), cl, rc.Config(task="t", backoff_s=0.0, hedge_s=0.0, batch=4), out,
+                 log=lambda m: None, sleep=lambda s: None)
+    res = [json.loads(i["result"]) for i in cl.inputs[1] if i["type"] == "function_result"]
+    assert res[1]["status"] == "ok" and np.linalg.norm(np.array([res[1][k] for k in "xyz"]) - want) < 0.01 * Z1 + 1e-3, res
+    assert res[0]["status"] == "no_depth" and att["invalid"] == 0 and att["end"] == "done", (res, att)
+    assert "deproject(arm, u, v)" in cl.inputs[0][0]["text"]
+    import cv2
+    pics = {k: cv2.imread(str(out / "moves" / f"00_{k}.jpg")) for k in rc.KEYS}
+    assert pics["left_wrist"].shape == (400, 640, 3) and pics["left_wrist"].std() > 3 and pics["right_wrist"].std() < 3
+    assert sent(arms) == {"left": 0, "right": 0}
+
+
 TESTS = [t_selfchecks, t_frames, t_safety, t_faults, t_gripper_home_args, t_confirm, t_loop_done, t_loop_caps,
          t_loop_api, t_loop_operator_stop, t_sdk_mock, t_plan_client, t_batch,
-         t_partial_pose, t_h264_record, t_grasp, t_place_transit, t_macro_refusals]
+         t_partial_pose, t_h264_record, t_grasp, t_place_transit, t_macro_refusals, t_deproject]
 
 if __name__ == "__main__":
     ok, t0 = 0, time.time()

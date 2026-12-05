@@ -60,7 +60,7 @@ class LiveCams:
     def __init__(self, devs: dict, width=640, height=480, streams=None):
         """streams: optional {key: calibration stream dict} (width, height, request, layout, eye): asks the device for
         `request` (else width x height) and keeps only the named eye of a side-by-side frame (TODO V6)."""
-        self.caps, self.latest, self._stop = {}, {}, threading.Event()
+        self.caps, self.latest, self.full, self._stop = {}, {}, {}, threading.Event()
         self._stream = {}
         shared = {}
         for k, d in devs.items():
@@ -103,7 +103,10 @@ class LiveCams:
         while not self._stop.is_set():
             ok, f = cap.read()
             if ok:
-                self.latest[d] = (time.time(), cv2.cvtColor(eye_of(f, self._stream.get(d)), cv2.COLOR_BGR2RGB))
+                ts = time.time()
+                if self._stream.get(d, {}).get("layout") == "side_by_side":
+                    self.full[d] = (ts, f)      # the whole two-eye frame (BGR), for stereo depth
+                self.latest[d] = (ts, cv2.cvtColor(eye_of(f, self._stream.get(d)), cv2.COLOR_BGR2RGB))
 
     def tick(self):
         pass
@@ -116,6 +119,11 @@ class LiveCams:
         if time.time() - ts > 1.0:
             raise RuntimeError(f"camera {key} stale for {time.time() - ts:.1f}s")
         return img
+
+    def read_full(self, key):
+        """Newest full side-by-side frame (BGR) of a stereo camera, or None (not side-by-side / stale)."""
+        got = self.full.get(self._devs[key])
+        return None if got is None or time.time() - got[0] > 1.0 else got[1]
 
     def close(self):
         self._stop.set()
