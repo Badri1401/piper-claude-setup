@@ -47,6 +47,7 @@ class Config:
     max_api_usd: float = 3.0
     hedge_s: float = 90.0
     img_width: int = 640
+    batch: int = 1               # commands Claude may send per turn (run in order, stop at the first not ok)
     dry: bool = False
     retries: int = 6
     backoff_s: float = 3.0
@@ -137,7 +138,7 @@ def run(bm, cams, client, cfg, out, log=print, label=None, sleep=time.sleep):
            "moves": 0, "turns": 0, "invalid": 0, "usage": None, "answer_s": [], "commands": []}
     obs = bm.obs("start")
     pic = "00"
-    inp = [{"type": "text", "text": bm_.first_turn_text(bm.rig, cfg.task, cfg.max_moves, cfg.dry)}, *pictures(pic),
+    inp = [{"type": "text", "text": bm_.first_turn_text(bm.rig, cfg.task, cfg.max_moves, cfg.dry, cfg.batch)}, *pictures(pic),
            {"type": "text", "text": "obs.json: " + json.dumps(obs)}]
     prev, invalid, move, t_att = None, 0, 0, time.time()
     moves_f = open(out / "moves.jsonl", "w")
@@ -165,33 +166,47 @@ def run(bm, cams, client, cfg, out, log=print, label=None, sleep=time.sleep):
                 f.write(json.dumps({"move": move + 1, "turn": att["turns"], "n_calls": len(calls),
                                     "answer_s": round(dt_ans, 1), **cu}) + "\n")
             att["answer_s"].append(round(dt_ans, 1))
-            if len(calls) != 1:
-                o = {"status": "error", "error": "send exactly one function call"}
-                results, cmd = [result(c, o) for c in calls], {"name": None, "args": None}
+            if not 1 <= len(calls) <= cfg.batch:
+                err = "send exactly one function call" if cfg.batch == 1 else f"send 1 to {cfg.batch} commands"
+                o = {"status": "error", "error": err}
+                results, todo = [result(c, o) for c in calls], [(None, {"name": None, "args": None}, o)]
             else:
-                c = calls[0]
-                cmd = {"name": c.name, "args": dict(c.arguments or {})}
-                bar.set_note(f"move {move + 1}: {c.name} {json.dumps(cmd['args'])[1:-1][:60]}")
-                bar.paused = bm.confirm is not None and c.name in bm_.MOTION
-                o = {"status": "ok"} if c.name == "done" else bm.execute(c.name, cmd["args"])
-                bar.paused = False
-                results = [result(c, o)]
-            invalid = invalid + 1 if o["status"] == "error" else 0
-            move += 1
-            att["commands"].append({"move": move, "turn": att["turns"], **cmd, "status": o["status"]})
-            moves_f.write(json.dumps({"move": move, "turn": att["turns"], "pic": pic, **cmd, "result": o,
-                                      "said": said[:500], "answer_s": round(dt_ans, 1), "usage": cu}) + "\n")
-            moves_f.flush()
-            log(f"\nmove {move}/{cfg.max_moves} {cmd['name']} {json.dumps(cmd['args'])} -> {o['status']}"
-                f"{' (' + o['error'] + ')' if o.get('error') else ''} | {dt_ans:.0f} s ${cu['cost_usd']:.3f} | {said[:160]}")
-            bar.step(1, note=f"move {move}: {cmd['name']} {o['status']} | ${usage.cost:.2f}")
-            att["moves"] = move
-            if cmd["name"] == "done":
-                att["end"] = "done"; break
-            if bm.stopped:
-                att["end"] = bm.stopped; break
-            if invalid >= 3:
-                att["end"] = "invalid_x3"; break
+                results, todo = [], [(c, {"name": c.name, "args": dict(c.arguments or {})}, None) for c in calls]
+            end = None
+            for i, (c, cmd, o_) in enumerate(todo):
+                if c is not None:
+                    if end is not None or move >= cfg.max_moves:     # an earlier command ended the batch
+                        results.append(result(c, {"status": "not_run",
+                                                  "error": "an earlier command in this batch did not finish ok"}))
+                        continue
+                    bar.set_note(f"move {move + 1}: {c.name} {json.dumps(cmd['args'])[1:-1][:60]}")
+                    bar.paused = bm.confirm is not None and c.name in bm_.MOTION
+                    o_ = {"status": "ok"} if c.name == "done" else bm.execute(c.name, cmd["args"])
+                    bar.paused = False
+                    results.append(result(c, o_))
+                o = o_
+                invalid = invalid + 1 if o["status"] == "error" else 0
+                move += 1
+                att["commands"].append({"move": move, "turn": att["turns"], **cmd, "status": o["status"]})
+                moves_f.write(json.dumps({"move": move, "turn": att["turns"], "batch": f"{i + 1}/{len(todo)}", "pic": pic,
+                                          **cmd, "result": o, "said": said[:500], "answer_s": round(dt_ans, 1),
+                                          "usage": cu if i == 0 else None}) + "\n")
+                moves_f.flush()
+                log(f"\nmove {move}/{cfg.max_moves} {cmd['name']} {json.dumps(cmd['args'])} -> {o['status']}"
+                    f"{' (' + o['error'] + ')' if o.get('error') else ''} | {dt_ans:.0f} s ${cu['cost_usd']:.3f}"
+                    f"{' | ' + said[:160] if i == 0 else ''}")
+                bar.step(1, note=f"move {move}: {cmd['name']} {o['status']} | ${usage.cost:.2f}")
+                att["moves"] = move
+                if cmd["name"] == "done":
+                    end = "done"
+                elif bm.stopped:
+                    end = bm.stopped
+                elif invalid >= 3:
+                    end = "invalid_x3"
+                elif o["status"] != "ok":
+                    end = "batch_break"                          # ends only this batch: Claude looks again
+            if end is not None and end != "batch_break":
+                att["end"] = end; break
             cams.tick()
             pic = f"{move:02d}"
             obs = bm.obs(o["status"])

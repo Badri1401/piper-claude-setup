@@ -25,22 +25,23 @@ WORKDIR = os.path.expanduser("~/.cache/claude_piper_cli")
 EFFORTS = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"}
 
 SYSTEM = """You control a bimanual robot (two Piper X arms) through commands. The user message describes the rig, \
-the task, the pictures and obs.json. Each turn, answer with exactly ONE command as structured output:
-  {"say": "<one short sentence: what you see and why this command>", "name": "<command>", "arguments": {...}}
-The command's result, new pictures and obs.json come back in the next user message.
+the task, the pictures and obs.json. Each turn, answer as structured output with 1 to {batch} commands:
+  {{"say": "<one short sentence: what you see and why>", "commands": [{{"name": "<command>", "arguments": {{...}}}}, ...]}}
+They run in order; the results, new pictures and obs.json come back in the next user message.
 Commands (name, what it does, JSON schema of its arguments):
 """
 
 
-def schema(tools):
-    return {"type": "object", "additionalProperties": False, "required": ["say", "name", "arguments"],
+def schema(tools, batch=1):
+    cmd = {"type": "object", "additionalProperties": False, "required": ["name", "arguments"],
+           "properties": {"name": {"type": "string", "enum": [t["name"] for t in tools]}, "arguments": {"type": "object"}}}
+    return {"type": "object", "additionalProperties": False, "required": ["say", "commands"],
             "properties": {"say": {"type": "string"},
-                           "name": {"type": "string", "enum": [t["name"] for t in tools]},
-                           "arguments": {"type": "object"}}}
+                           "commands": {"type": "array", "minItems": 1, "maxItems": batch, "items": cmd}}}
 
 
-def system_prompt(tools):
-    return SYSTEM + "\n".join(f"- {t['name']}: {t['description']}\n  arguments: {json.dumps(t['parameters'])}"
+def system_prompt(tools, batch=1):
+    return SYSTEM.format(batch=batch) + "\n".join(f"- {t['name']}: {t['description']}\n  arguments: {json.dumps(t['parameters'])}"
                               for t in tools)
 
 
@@ -70,10 +71,12 @@ def parse(result):
     steps = []
     if isinstance(so, dict) and so.get("say"):
         steps.append(NS(type="model_output", content=[NS(text=str(so["say"]))]))
-    if isinstance(so, dict) and isinstance(so.get("name"), str) and isinstance(so.get("arguments"), dict):
-        steps.append(NS(type="function_call", id="cli_" + uuid.uuid4().hex[:12], name=so["name"],
-                        arguments=so["arguments"]))
-    elif not steps:
+    cmds = so.get("commands") if isinstance(so, dict) else None
+    for c in cmds if isinstance(cmds, list) else []:
+        if isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("arguments"), dict):
+            steps.append(NS(type="function_call", id="cli_" + uuid.uuid4().hex[:12], name=c["name"],
+                            arguments=c["arguments"]))
+    if not steps:
         steps.append(NS(type="model_output", content=[NS(text=f"[no command: {str(result.get('result'))[:300]}]")]))
     u = result.get("usage") or {}
     i, cr, cc = (int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
@@ -83,8 +86,8 @@ def parse(result):
 
 
 class Client:
-    def __init__(self, model, run=None, timeout_s=900, claude="claude"):
-        self.model, self.timeout_s = model, timeout_s
+    def __init__(self, model, run=None, timeout_s=900, claude="claude", batch=1):
+        self.model, self.timeout_s, self.batch = model, timeout_s, batch
         if run is None:
             exe = shutil.which(claude)
             if exe is None:
@@ -102,7 +105,7 @@ class Client:
         cmd = ["claude", "-p", "--model", self.model, "--effort", effort,
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-               "--system-prompt", system_prompt(tools), "--json-schema", json.dumps(schema(tools))]
+               "--system-prompt", system_prompt(tools, self.batch), "--json-schema", json.dumps(schema(tools, self.batch))]
         if previous_interaction_id:
             cmd += ["--resume", previous_interaction_id, "--fork-session"]
         msg = {"type": "user", "message": {"role": "user", "content": to_content(input)}}
@@ -129,7 +132,7 @@ def demo():
     def fake(cmd, stdin):
         calls.append((cmd, json.loads(stdin)))
         out = {"type": "result", "subtype": "success", "is_error": False, "session_id": f"s{len(calls)}",
-               "total_cost_usd": 0.05, "structured_output": {"say": "go", "name": "move_by", "arguments": {"arm": "left"}},
+               "total_cost_usd": 0.05, "structured_output": {"say": "go", "commands": [{"name": "move_by", "arguments": {"arm": "left"}}]},
                "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5,
                          "output_tokens": 7}}
         return NS(returncode=0, stdout='{"type":"system"}\n' + json.dumps(out) + "\n", stderr="")
@@ -154,6 +157,12 @@ def demo():
         raise AssertionError("error result must raise (the runner retries, then ends api_error)")
     except RuntimeError:
         pass
+    c4 = Client("m", batch=4, run=lambda cmd, st: calls.append((cmd, None)) or NS(returncode=0, stderr="", stdout=json.dumps(
+        {"type": "result", "subtype": "success", "session_id": "b", "structured_output": {"say": "x", "commands": [
+            {"name": "move_by", "arguments": {}}, {"name": "done", "arguments": {}}]}})))
+    r4 = c4.create(tools, [{"type": "text", "text": "x"}])
+    assert [s.name for s in r4.steps if s.type == "function_call"] == ["move_by", "done"]
+    assert json.loads(calls[-1][0][calls[-1][0].index("--json-schema") + 1])["properties"]["commands"]["maxItems"] == 4
     print("claude_cli_client ok")
 
 

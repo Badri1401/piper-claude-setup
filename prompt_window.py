@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Small window: type a task, Claude Opus (plan login, `claude -p`) does it on the arms; type the next one.
 
-Every motion waits for the operator: Run / Skip / Stop buttons (the window's version of run_claude's Enter prompt).
+--auto (default): motions run without asking; STOP ends the task before the next command (the arm finishes the
+current <= 5 cm step and holds). --no-auto: every motion waits for RUN / Skip / STOP. Claude may send up to --batch
+commands per answer (run in order, the batch stops at the first one that is not ok).
 The arms are enabled only when you press "Enable arms" (at rig.json speed_percent) and are never disabled: on Stop
 they hold their pose. Each task is a fresh attempt logged in runs/<time>_win<N>/ like run_claude.py.
 
@@ -45,13 +47,13 @@ class Window:
         self.bm = bm_.Bimanual(self.rig, self.arms, confirm=self.confirm)
         if a.provider == "plan":
             import claude_cli_client
-            self.client = claude_cli_client.Client(a.model)
+            self.client = claude_cli_client.Client(a.model, batch=a.batch)
         else:
             import anthropic_client
             self.client = anthropic_client.Client(a.model)
 
         self.root = r = tk.Tk()
-        r.title(f"Claude -> Piper ({a.robot})")
+        r.title(f"Claude -> Piper ({a.robot}, {'AUTO' if a.auto else 'RUN per move'}, batch {a.batch})")
         r.geometry("720x460")
         self.log_w = tk.Text(r, height=16, wrap="word", font=("DejaVu Sans Mono", 9))
         self.log_w.pack(fill="both", expand=True, padx=4, pady=4)
@@ -112,11 +114,11 @@ class Window:
         self.ans_ev.set()
 
     def stop(self):
-        if self.ans_ev is not None and self.run_b["state"] == "normal":
+        if self.run_b["state"] == "normal":
             self.reply("stop")
         elif self.busy:
             self.pending_stop = True
-            self.set_status("STOP after Claude's current answer (nothing moves without RUN)")
+            self.set_status("STOPPING: no further command runs (the current step finishes, then the arm holds)")
 
     def enable(self):
         try:
@@ -156,6 +158,9 @@ class Window:
     def confirm(self, text):
         if self.pending_stop:
             return "stop"
+        if self.a.auto:
+            self.log("MOTION: " + text)
+            return "go"
         self.ans_ev.clear()
         self.q.put(("confirm", text))
         self.ans_ev.wait()
@@ -168,7 +173,7 @@ class Window:
         out.mkdir(parents=True, exist_ok=True)
         (out / "rig.json").write_text(json.dumps(self.rig.c, indent=1))
         cfg = rc.Config(task=task, model=a.model, effort=a.effort, max_moves=a.max_moves, max_api_usd=a.max_api_usd,
-                        hedge_s=a.hedge_s, dry=False)
+                        hedge_s=a.hedge_s, dry=False, batch=a.batch)
         self.set_status("Claude is looking and thinking ...")
         try:
             att = rc.run(self.bm, self.cams, self.client, cfg, out, log=self.log)
@@ -191,6 +196,9 @@ def main():
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"])
     ap.add_argument("--max-moves", type=int, default=25)
+    ap.add_argument("--auto", action=argparse.BooleanOptionalAction, default=True,
+                    help="run motions without RUN clicks (STOP still works between commands)")
+    ap.add_argument("--batch", type=int, default=4, help="commands Claude may send per answer")
     ap.add_argument("--max-api-usd", type=float, default=10.0, help="per task; on the plan this is API-equivalent $")
     ap.add_argument("--hedge-s", type=float, default=0.0, help="resend an unanswered call after this (0 = never)")
     Window(ap.parse_args()).mainloop()

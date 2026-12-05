@@ -93,7 +93,17 @@ FAULTS = {1: "estop", 7: "collision"}
 UNREACH = {2: "no solution", 3: "singularity", 4: "joint limit"}
 
 
-def first_turn_text(rig, task, max_moves, dry=False):
+BATCH = """
+
+BATCHES (this run)
+- Each turn you may send 1 to {batch} commands. They run in order with no new pictures in between; the batch stops at
+  the first command whose status is not ok (the rest report not_run). Pictures and obs.json come after the batch.
+- Batch only steps that do not need a look in between (e.g. move above the target, descend, close the gripper, lift).
+  Send one command when the next step depends on what the wrist camera will show.
+- Each command counts toward the {max_moves}-command limit."""
+
+
+def first_turn_text(rig, task, max_moves, dry=False, batch=1):
     c, A = rig.c, rig.arms
 
     def rng(a, i):
@@ -106,6 +116,10 @@ def first_turn_text(rig, task, max_moves, dry=False):
         flange_min_cm=c["flange_min_above_table_m"] * 100, move_by_cm=c["max_move_by_m"] * 100, rot_deg=c["max_rotate_deg"],
         reach_m=c["reach_m"], external_note=c.get("external_cam_note", "fixed camera"), dry=DRY if dry else "",
         max_moves=max_moves)
+    if batch > 1:
+        rules = (rules.replace("on a real table, one command at a time.", "on a real table.")
+                 .replace("then exactly ONE function call.", f"then 1 to {batch} commands (see BATCHES).")
+                 + BATCH.format(batch=batch, max_moves=max_moves))
     return f"{rules}\n\nTASK: {task}\n\nHere is the scene before your first command."
 
 

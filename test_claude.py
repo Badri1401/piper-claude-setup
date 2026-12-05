@@ -290,8 +290,8 @@ def t_sdk_mock():
 def t_plan_client():
     """claude_cli_client through run_claude.run with a scripted `claude -p`: one command per turn, --resume of the
     previous session, results as text, three pictures per turn; plus hw.eye_of (V6 side-by-side crop)."""
-    seen, script = [], [{"say": "down", "name": "move_by", "arguments": {"arm": "left", "dz": -0.03}},
-                        {"say": "ok", "name": "done", "arguments": {}}]
+    seen, script = [], [{"say": "down", "commands": [{"name": "move_by", "arguments": {"arm": "left", "dz": -0.03}}]},
+                        {"say": "ok", "commands": [{"name": "done", "arguments": {}}]}]
 
     def fake(cmd, stdin):
         seen.append((cmd, json.loads(stdin)["message"]["content"]))
@@ -310,6 +310,27 @@ def t_plan_client():
     assert hw.eye_of(img, st).shape == (4, 4, 3) and hw.eye_of(img, st).max() == 0
     assert hw.eye_of(img, {**st, "eye": "right"}).min() == 9
     assert hw.eye_of(img, {**st, "width": 16}).shape == (4, 8, 3) and hw.eye_of(img, None).shape == (4, 8, 3)
+
+
+def t_batch():
+    """cfg.batch=4: several commands per turn run in order; the batch stops at the first one that is not ok (the rest
+    report not_run, Claude gets new pictures); more than batch commands is an error; batch=1 keeps 'exactly one'."""
+    big = {"arm": "left", "dz": 0.5}                                    # > max_move_by: refused, nothing moves
+    att, out, cl, arms = loop([[("move_by", {"arm": "left", "dz": 0.02}), ("move_by", {"arm": "left", "dz": 0.02}),
+                                ("move_by", big), ("move_by", {"arm": "left", "dz": 0.02})],
+                               [("done", {})]], cfg_over={"batch": 4})
+    st = [c["status"] for c in att["commands"]]
+    assert st == ["ok", "ok", "refused", "ok"] and att["end"] == "done" and arms["left"].sent == 2, (st, att["end"])
+    res = [json.loads(i["result"]) for i in cl.inputs[1] if i["type"] == "function_result"]
+    assert [r["status"] for r in res] == ["ok", "ok", "refused", "not_run"], res
+    assert "BATCHES" in cl.inputs[0][0]["text"] and "1 to 4 commands" in cl.inputs[0][0]["text"]
+    att, *_ = loop([[("move_by", {"arm": "left", "dz": 0.01})] * 5, [("done", {})]], cfg_over={"batch": 4})
+    assert att["commands"][0]["status"] == "error" and att["end"] == "done", att["commands"]
+    att, _, cl, _ = loop([[("move_by", {"arm": "left", "dz": 0.01})] * 2, [("done", {})]])
+    assert att["commands"][0]["status"] == "error" and "BATCHES" not in cl.inputs[0][0]["text"]
+    att, *_ = loop([[("move_by", {"arm": "left", "dz": 0.01}), ("done", {}), ("move_by", {"arm": "left", "dz": 0.01})]],
+                   cfg_over={"batch": 4})
+    assert att["end"] == "done" and [c["name"] for c in att["commands"]] == ["move_by", "done"], att["commands"]
 
 
 def t_partial_pose():
@@ -391,7 +412,7 @@ def t_h264_record():
 
 
 TESTS = [t_selfchecks, t_frames, t_safety, t_faults, t_gripper_home_args, t_confirm, t_loop_done, t_loop_caps,
-         t_loop_api, t_loop_operator_stop, t_sdk_mock, t_plan_client,
+         t_loop_api, t_loop_operator_stop, t_sdk_mock, t_plan_client, t_batch,
          t_partial_pose, t_h264_record]
 
 if __name__ == "__main__":
