@@ -12,7 +12,8 @@ frames that capture.py saves as <NNN>_<cam>_full.jpg (any mode: intrinsics, hand
 1-5 views (e.g. the fixed external camera): the other eye is ASSUMED to have the reference eye's lens (same module,
 same lens; recorded as "assumed_same_lens"), only R, T are fitted. Writes cameras.<cam>.stereo:
   K_other, D_other, R, T (X_other = R X_ref + T, metres), baseline_m, rms_px, n_views, ref_is_left, size.
-Gates: rms <= 1.0 px, baseline 0.02..0.10 m, rectified row error <= 1.0 px.
+Gates: rms <= 1.0 px, baseline 0.02..0.10 m, depth of the board corners vs PnP p95 <= 3 %;
+rectified row error p95 <= 1.0 px (WARN up to 2.5 px). n views of ONE board pose count as one view.
 """
 import argparse
 import glob
@@ -57,36 +58,65 @@ def views_from_files(files, stream, board):
     return obj, pr, po, size
 
 
+def distinct_views(obj, pr, K, D):
+    """Number of really different board poses (a fixed camera looking at a taped board gives the same view every time:
+    those count once). Two views differ when the board turned >= 5 deg or moved >= 3 cm in the reference eye."""
+    poses = []
+    for o, p in zip(obj, pr):
+        ok, rv, tv = cv2.solvePnP(o, p, K, D)
+        poses.append((cv2.Rodrigues(rv)[0], tv.reshape(3)))
+    keep = []
+    for Rv, tv in poses:
+        if any(np.degrees(np.arccos(np.clip((np.trace(Rk.T @ Rv) - 1) / 2, -1, 1))) < 5 and
+               np.linalg.norm(tv - tk) < 0.03 for Rk, tk in keep):
+            continue
+        keep.append((Rv, tv))
+    return len(keep), poses
+
+
 def solve(obj, pr, po, size, K, D):
     """-> dict (the stereo block) and a list of (status, text) rows."""
     n = len(obj)
     if n == 0:
         return None, [("FAIL", f"no view with >= {MIN_COMMON} board corners seen by both eyes")]
-    if n >= 6:
+    nd, poses = distinct_views(obj, pr, K, D)
+    if nd >= 6:
         rms_o, Ko, Do, _, _ = cv2.calibrateCamera(obj, po, size, None, None)
-        how = f"other eye lens fitted from {n} views (rms {rms_o:.2f} px)"
+        how = f"other eye lens fitted from {nd} distinct views (rms {rms_o:.2f} px)"
     else:
-        Ko, Do, how = K.copy(), D.copy(), f"{n} view(s): other eye ASSUMED to have the reference lens"
+        Ko, Do = K.copy(), D.copy()
+        how = f"{nd} distinct view(s) of {n}: other eye ASSUMED to have the reference lens (fixed camera / too few poses)"
     rms, _, _, _, _, R, T, _, _ = cv2.stereoCalibrate(obj, pr, po, K, D, Ko, Do, size, flags=cv2.CALIB_FIX_INTRINSIC,
                                                        criteria=(cv2.TERM_CRITERIA_MAX_ITER + cv2.TERM_CRITERIA_EPS, 200, 1e-9))
     T = T.reshape(3)
     base = float(np.linalg.norm(T))
     # rectified row error: the same corner must land on the same row in both rectified eyes
     R1, R2, P1, P2, *_ = cv2.stereoRectify(K, D, Ko, Do, size, R, T.reshape(3, 1), alpha=0)
-    dy = []
-    for a_, b_ in zip(pr, po):
+    dy, dz = [], []
+    for (Rv, tv), o, a_, b_ in zip(poses, obj, pr, po):
         ra = cv2.undistortPoints(a_, K, D, R=R1, P=P1).reshape(-1, 2)
         rb = cv2.undistortPoints(b_, Ko, Do, R=R2, P=P2).reshape(-1, 2)
-        dy += list(ra[:, 1] - rb[:, 1])
-    dy = float(np.max(np.abs(dy)))
+        dy += list(np.abs(ra[:, 1] - rb[:, 1]))
+        # depth check: corners triangulated by the stereo pair vs the same corners from the reference eye alone (PnP)
+        X = cv2.triangulatePoints(P1, P2, ra.T.astype(np.float64), rb.T.astype(np.float64))
+        Xr = R1.T @ (X[:3] / X[3])                                      # rectified -> reference camera frame
+        Xp = Rv @ o.reshape(-1, 3).T + tv[:, None]
+        dz += list(np.abs(Xr[2] - Xp[2]) / Xp[2])
+    dy, dz = np.array(dy), np.array(dz)
+    d50, d95 = float(np.median(dy)), float(np.percentile(dy, 95))
+    z50, z95 = float(np.median(dz)) * 100, float(np.percentile(dz, 95)) * 100
     rows = [("INFO", how),
             ("PASS" if rms <= 1.0 else "FAIL", f"stereo rms {rms:.3f} px (<= 1.0)"),
             ("PASS" if 0.02 <= base <= 0.10 else "FAIL", f"baseline {base * 1000:.1f} mm (20..100)"),
-            ("PASS" if dy <= 1.0 else "FAIL", f"rectified row error max {dy:.2f} px (<= 1.0)"),
+            ("PASS" if d95 <= 1.0 else "WARN" if d95 <= 2.5 else "FAIL",
+             f"rectified row error median {d50:.2f} / p95 {d95:.2f} / max {dy.max():.2f} px (p95 <= 1.0; WARN to 2.5: "
+             f"the depth check below decides)"),
+            ("PASS" if z95 <= 3.0 else "FAIL", f"depth vs board (PnP, reference eye only): median {z50:.2f} % / p95 {z95:.2f} % "
+                                              f"(p95 <= 3 %)"),
             ("INFO", f"reference eye is the {'LEFT' if T[0] < 0 else 'RIGHT'} lens of the pair (T x {T[0] * 1000:+.1f} mm)")]
     blk = {"K_other": Ko.tolist(), "D_other": Do.reshape(-1).tolist(), "R": R.tolist(), "T": T.tolist(),
-           "baseline_m": base, "rms_px": float(rms), "row_err_px": dy, "n_views": n, "size": list(size),
-           "ref_is_left": bool(T[0] < 0), "assumed_same_lens": n < 6}
+           "baseline_m": base, "rms_px": float(rms), "row_err_p95_px": d95, "depth_err_p95_pct": z95, "n_views": n,
+           "n_distinct": nd, "size": list(size), "ref_is_left": bool(T[0] < 0), "assumed_same_lens": nd < 6}
     return blk, rows
 
 
@@ -112,8 +142,8 @@ def selftest():
     assert all(st != "FAIL" for st, _ in rows), rows
     assert abs(blk["baseline_m"] - np.linalg.norm(T_true)) < 0.0015, blk["baseline_m"]
     assert blk["ref_is_left"] is False and not blk["assumed_same_lens"]
-    blk1, rows1 = solve(obj[:1], pr[:1], po[:1], size, K, D)                # one view, lens assumed
-    assert blk1["assumed_same_lens"] and 0.03 < blk1["baseline_m"] < 0.05, blk1["baseline_m"]
+    blk1, rows1 = solve(obj[:1] * 5, pr[:1] * 5, po[:1] * 5, size, K, D)    # one view repeated (fixed camera)
+    assert blk1["assumed_same_lens"] and blk1["n_distinct"] == 1 and 0.03 < blk1["baseline_m"] < 0.05, blk1
     print("stereo_calib selftest ok: baseline", round(blk["baseline_m"] * 1000, 2), "mm (true 40.0); 1-view",
           round(blk1["baseline_m"] * 1000, 1), "mm")
 
