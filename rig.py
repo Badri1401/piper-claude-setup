@@ -43,6 +43,8 @@ DEFAULTS = {
     "arrive_timeout_s": 6.0,
     "unreach_grace_s": 0.5,           # an unreachable-target status counts only after this long (stale status guard)
     "speed_percent": 20,
+    "transit_z_above_table_m": 0.15,  # while holding, sideways moves cross at this pinch height (capped at the box top)
+    "transit_sideways_m": 0.10,       # ... when they go more than this far sideways (FR3 TRANSIT_Z / constrain)
 }
 
 
@@ -154,6 +156,10 @@ class Rig:
         y, p, t = tool_angles(Rt)
         return {"pinch": [round(float(v), 4) for v in pinch], "yaw_deg": round(y, 1), "pitch_deg": round(p, 1),
                 "twist_deg": round(t, 1), "flange": [round(float(v), 4) for v in pf]}
+
+    def transit_z(self, arm):
+        """Pinch height for sideways moves while holding: table + transit_z_above_table_m, never above the arm's box."""
+        return float(min(self.arms[arm]["box"][2][1], self.c["table_z"] + self.c["transit_z_above_table_m"]))
 
     # ------------------------------------------------------------------ safety
     def _segment(self, pinch, Rt):

@@ -13,6 +13,9 @@ exactly one command:
 | `move_by(arm, dx, dy, dz)` | relative move, at most 10 cm |
 | `rotate_by(arm, dyaw_deg, dpitch_deg)` | turn about the pinch point, at most 30° per axis |
 | `open_gripper(arm, width_cm?)` / `close_gripper(arm)` | close reports `grasp_failed` when the jaws close on nothing |
+| `look_at(arm, x, y, z)` | wrist camera 25 cm above the point, looking straight down (FR3) |
+| `grasp(arm, x, y, z, yaw_deg?, pitch_deg=90)` | open, pre-grasp 10 cm back along the approach, approach, close, check, lift 10 cm; top-down retried once with yaw+180 (FR3) |
+| `place(arm, x, y, z, yaw_deg?, pitch_deg?)` | 10 cm above (transit height if holding), lower, open, rise 10 cm (FR3) |
 | `home(arm)` | back to the pose at the start of the attempt |
 | `done()` | task finished |
 
@@ -23,7 +26,10 @@ positions `obs.json` gives exactly) as rulers. Ported from the FR3 agent loop (c
 - Every motion is cut into steps of ≤ 5 cm and ≤ 10°; every step is checked: per-arm box, pinch ≥ 0.5 cm and wrist
   ≥ 5 cm above the table, wrist within reach, never pointing upward, the two grippers ≥ 15 cm apart. Only one arm moves at a time.
 - Without `--execute` the real arms never move (dry run: simulated arms that start from the real poses).
-- With `--execute`: you press Enter before every motion (`s` = skip, `q` = stop). Collision or e-stop status ends the attempt.
+- grasp/place/look_at plan every leg first; every waypoint of every leg is checked before anything moves (and before
+  the gripper opens). While holding, moves of more than 10 cm sideways rise to `transit_z_above_table_m` (0.15 m, capped
+  at the box top) first. A target within 5 mm / 3° of the current pose returns ok and sends nothing.
+- With `--execute`: you press Enter before every motion (`s` = skip, `q` = stop); one question per command, also for grasp/place. Collision or e-stop status ends the attempt.
 - Never calls `disable()` (drops the arm). Ctrl+C stops after the current ≤ 5 cm step; the arms hold.
 - **Not checked:** arm links other than the gripper (elbows) against each other or the scene. Keep the boxes apart.
 
