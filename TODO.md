@@ -12,24 +12,24 @@ You run every `sudo` and hardware command.
 - [ ] A4 Make the repo private (your call): `gh repo edit Badri1401/piper-claude-setup --visibility private --accept-visibility-change-consequences`
 
 ## B. Claude API (no arms)
-- [ ] B1 Key file in place (mode 600). Done when: `claude_check.py` prints PASS.
+- [ ] B1 (not needed while the plan login works: `claude_cli_client.py`, `--provider plan`, real tasks 2026-12-05) Key file in place (mode 600). Done when: `claude_check.py` prints PASS.
 - [ ] B2 `claude_check.py --image <any.jpg>`. Done when: one real answer comes back; note the seconds and $.
 - [ ] B3 Fake run: `run_claude.py --task "move the left gripper 10 cm forward, then done" --robot fake --cams synthetic`.
   Done when: ends `done`, `runs/<time>/moves.jsonl` shows sensible commands; note seconds per move and $ per move.
 
 ## C. Rig measurements (read-only; arms powered, CAN up)
-- [ ] C1 CAN: both adapters up as `can_left` / `can_right` (AgileX `jetson/can_scripts/can_muti_activate.sh`, sudo, you run).
+- [x] C1 (2026-12-05: can_left 1-2.4.3, can_right 1-2.4.2 UP; right replugged 20:25, no motor faults) CAN: both adapters up as `can_left` / `can_right` (AgileX `jetson/can_scripts/can_muti_activate.sh`, sudo, you run).
   Done when: `ip -br link | grep can` shows both UP.
 - [ ] C2 `check_rig.py --can can_left can_right`. Done when: both arms print a pose; you know which `/dev/video*` is
   external, left wrist, right wrist (look at `runs/rig_check/*.jpg`).
-- [ ] C3 **Rig calibration with the ChArUco board** (replaces typing rig.json by hand): `piper_rig/CALIBRATION_RUNBOOK.md`
+- [x] C3 (2026-12-05 s2+s3: `rig_calib.py check` 0 FAIL / 37 PASS; left hand-eye re-solved s3, accepted) **Rig calibration with the ChArUco board** (replaces typing rig.json by hand): `piper_rig/CALIBRATION_RUNBOOK.md`
   steps 0-10 (board ruler check, cam_probe, arm_probe, intrinsics x3, hand-eye both arms, world, pivot both arms).
   Done when: every `solve.py` prints no FAIL; outputs pasted for review. Fills cams, can, base_xyz/yaw, table, tcp_m,
   approach/jaw axes, boxes (PROPOSED: check them) in `~/piper_rig_data/calibration.json`.
-- [ ] C4 `rig.json` generated, never typed: `.venv/bin/python piper_rig/rig_calib.py claude -o rig.json` (runbook step 11.1).
-- [ ] C5 Axes gate: `pose_check.py --watch`; 10 cm forward raises x by ~0.10, 10 cm left raises y by ~0.10, gripper
+- [x] C4 (2026-12-05: tcp 0.1425, speed 10 %, right box x 0.10-0.55) `rig.json` generated, never typed: `.venv/bin/python piper_rig/rig_calib.py claude -o rig.json` (runbook step 11.1).
+- [ ] C5 (WAIVED by the operator 2026-12-05, recorded with `gate --passed waived`) Axes gate: `pose_check.py --watch`; 10 cm forward raises x by ~0.10, 10 cm left raises y by ~0.10, gripper
   straight down shows `pitch_deg` ≈ 90. Then `piper_rig/rig_calib.py gate --gate axes --passed yes --evidence "..."`.
-- [ ] C6 E-stop and power-off tested by hand; `piper_rig/rig_calib.py gate --gate estop --passed yes --evidence "..."`.
+- [ ] C6 (WAIVED by the operator 2026-12-05: "i can just turn off power") E-stop and power-off tested by hand; `piper_rig/rig_calib.py gate --gate estop --passed yes --evidence "..."`.
   Done when: `piper_rig/rig_calib.py check` says 0 FAIL.
 
 ## D. Dry run (real cameras and poses, arms do NOT move)
@@ -37,7 +37,7 @@ You run every `sudo` and hardware command.
   commands look sane, no unexpected `refused`.
 
 ## E. First motion (e-stop in hand, clear table)
-- [ ] E1 `rig.json` `"speed_percent": 10`; `run_claude.py --task "move the left gripper 5 cm up, then done" --robot piper --cams live --execute --max-moves 3`.
+- [ ] E1 (real Claude tasks ran at 10 % in auto mode 2026-12-05: runs/*_win1, runs/*_web1; this exact check not run) `rig.json` `"speed_percent": 10`; `run_claude.py --task "move the left gripper 5 cm up, then done" --robot piper --cams live --execute --max-moves 3`.
   Done when: the arm moved only as printed at the Enter prompt and stopped.
 - [ ] E2 One-arm pick of a soft object, then a two-arm task, at 20 %.
 - [ ] E3 Evaluation protocol before judging: 3–5 tasks, ≥ 10 trials each, success rule, start poses, time limit.
@@ -88,15 +88,15 @@ You run every `sudo` and hardware command.
 ## Before calibration (C3) can start, checked 2026-12-04
 - [x] G0 runbook step 0: `selftest_calib.py` 11/11; `rig_calib.py selftest` 8/8 (1 SKIP, dream_sample/retarget.py).
 - [x] G1 OpenCV with windows in `.venv`: opencv-python 5.1.0.95 (QT5), requirements.txt switched off -headless; test window opened on :1, 12/12, 11/11, 8/8 (2026-12-04).
-- [ ] G2 C1: `can_left` / `can_right` up.
+- [x] G2 C1: `can_left` / `can_right` up.
 - [x] G3 three cameras on USB (2026-12-04 18:50: two SC233HGS, one ar0234_mic listed; not yet probed).
-- [ ] G4 runbook step 2: board measured with a ruler and its thickness.
-- [ ] G8 Wrist intrinsics (2026-12-04, NOT done): left 8 captures, all centre -> solve refused (needs >= 12 + edges);
+- [x] G4 (5 squares = 700 mm, 0.1 mm paper, operator 2026-12-05) runbook step 2: board measured with a ruler and its thickness.
+- [x] G8 (done 2026-12-05 s2: both wrist lenses 0.55 px) Wrist intrinsics (2026-12-04, NOT done): left 8 captures, all centre -> solve refused (needs >= 12 + edges);
   right wrist camera replaced (ar0234), 0 captures. Start: HANDOVER.md "START HERE 2026-12-05".
-- [ ] G7 Print `piper_rig/boards/charuco_5x7_140mm_A0.pdf` (A0, 100 %, matte, rigid); `board_print.py charuco_5x7_140mm --use`;
+- [x] G7 (A0 5x7/140 printed, taped, used for s2/s3) Print `piper_rig/boards/charuco_5x7_140mm_A0.pdf` (A0, 100 %, matte, rigid); `board_print.py charuco_5x7_140mm --use`;
   measure; tape it (long side across, far edge where `board_scale.py` reads >= 0.245 px/mm); `board_check.py --cam
   external` must show >= 20/24 corners. Numbers: piper_rig/CAMERAS.md "Board decision numbers".
-- [ ] G6 Table board for steps 6-10 (2026-12-04): external camera reads 0 corners of the 9x12/30 mm board on the table
+- [x] G6 (superseded by G7 A0 board) Table board for steps 6-10 (2026-12-04): external camera reads 0 corners of the 9x12/30 mm board on the table
   (markers ~11 px). Print `piper_rig/boards/charuco_5x7_110mm_A1.pdf` (or `charuco_6x8_90mm_A1.pdf`) on A1 at 100 %,
   matte, on foam board; `board_print.py <preset> --use`; measure (`--squares-mm`); session `s2`.
   Done when: `board_check.py --cam external` with the board on the table shows all corners (24 or 35) AND
@@ -126,3 +126,19 @@ You run every `sudo` and hardware command.
 - [ ] Compare get_flange_pose() with fk(joints) on the real arms once (confirms the frame used for hand-eye).
 - [ ] External camera: only f from one view (valid per Zhang n=1, unvalidated); redo with >= 10 tilted views if pixel->3-D needed.
 - Read on both arms (2026-12-05): joint-limit clamping in SDK OFF; flange limits 1.0 m/s, 0.25 rad/s, 1.5 m/s2, 0.3 rad/s2.
+
+## 2026-12-05 evening (calibration s3, depth, FR3 port, web control)
+- [x] Opus via plan login (`claude -p`, no API key): `claude_cli_client.py`, batch 1-4 commands per turn, per-call $ delta.
+- [x] `web_control.py` (127.0.0.1:8780: stats, camera views, task box, STOP, auto + batch 4); `prompt_window.py` (Tk).
+- [x] FR3 grasp / place / look_at / transit height ported (merge 1529001); test_claude 18/18.
+- [x] Stereo depth: `depth_stereo.py` (VPI CUDA or SGBM, FR3 robust patch), `piper_rig/stereo_calib.py`; left wrist
+  53.4 mm (depth vs board median 0.85 %, p95 2.96 %), right wrist 56.0 mm, written to calibration.json.
+- [x] Left hand-eye re-solved from s3 (camera turned 36 deg / ~3 cm on the flimsy mount): 23 mm / 0.7 deg, LOO 8.9 mm, accepted.
+- [x] DreamZero told (message to session piper-claude-setup-b2, not yet read): new calibration, flags, speed 10 % first.
+- [ ] Tighten the left wrist camera mount (operator); after any knock re-check: `capture.py handeye --arm left` + `solve.py handeye`.
+- [ ] Wire depth into the runtime: LiveCams full side-by-side frames + FR3 deproject / mark_points / adjust_eef commands.
+- [ ] External camera stereo FAILS (one fixed view, rows off 42 px): skip (wrist depth + look_at) or moving-board captures.
+- [ ] Restart `web_control.py` and retry "put the coke bottle into the tape hole" (last: 30 cmds, 4 grasp_failed, no success).
+- [ ] `jetson/can_scripts/can_config.sh` port map: 1-2.4.3 = can_left, 1-2.4.2 = can_right.
+- [ ] dream-sample: piper_rig mirror identical (`diff -r` clean) but NOT committed there (that repo has other uncommitted work).
+- [ ] CALIBRATION_BASELINE.md: add the s3 numbers (left hand-eye, stereo blocks).
