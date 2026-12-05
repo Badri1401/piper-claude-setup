@@ -11,8 +11,8 @@ square's own short side (foreshortened by the viewing angle) gives the local sca
 side x marker/square (22/30). The ArUco detector then says which markers it really decoded. Every size below is the
 SHORT side: it limits decoding.
 
-Limits (px, short side of a marker, 1920-wide eye): FAIL < 14.4 (OpenCV rejects it outright), lower limit 18 (95 %
-decode), target 27 = lower limit x 1.5 buffer, applied to the WORST (5th percentile) marker. Scale accuracy: worst 4 %
+Limits (px, short side of a marker, 1920-wide eye): FAIL < 14.4 (OpenCV rejects it outright), lower limit 24.6 (every
+DICT_4X4 marker decoded, measured), target 36.9 = lower limit x 1.5 buffer, applied to the WORST (5th pct) marker. Scale accuracy: worst 4 %
 in 27 synthetic cases (selftest). See piper_rig/CAMERAS.md, "Board size". Replace 18 by the --sweep result.
 """
 import argparse
@@ -30,10 +30,10 @@ sys.path.insert(0, str(HERE))
 import calib_core as cc  # noqa: E402
 
 # Marker short side, px (1920x1200 eye). fail: OpenCV's default minMarkerPerimeterRate 0.03 rejects any marker with a
-# perimeter < 0.03 x 1920 = 57.6 px (side 14.4 px), however sharp. design (lower limit): 18 px, where >= 95 % of
-# DICT_4X4 markers decode (simulated: blur 1 px, noise, JPEG q80); real external frame 2026-12-04: 0 of 54 decoded at
-# <= ~12-16 px. Replace with this camera's --sweep result. target = design x buffer = 27 px at the WORST marker.
-LIM = {"fail_below_px": 14.4, "design_px": 18.0, "buffer": 1.5}
+# perimeter < 0.03 x 1920 = 57.6 px (side 14.4 px). design (lower limit): 24.6 px = smallest size from which EVERY
+# DICT_4X4_50 marker decoded on the external camera (guided sheet sweep 2026-12-04 22:35, auto exposure, tuned decoder
+# calib_core.detector_params(); 18-24 px: 81-100 %). target = lower limit x buffer, for the WORST marker.
+LIM = {"fail_below_px": 14.4, "design_px": 24.6, "buffer": 1.5}
 
 
 def squares(gray, sq_x=9, sq_y=12):
@@ -294,11 +294,54 @@ def per_marker(gray, bcfg, board=None, margin=8):
     return {"rows": rows, "pts": pts}
 
 
+def sheet_detect(gray, dic, ids_want):
+    det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dic)), cc.detector_params())
+    cs, ids, _ = det.detectMarkers(gray)
+    if ids is None:
+        return {}
+    return {int(i): c.reshape(4, 2) for c, i in zip(cs, ids.ravel()) if int(i) in ids_want}
+
+
+def sheet_layout(dec, side_mm=38.0):
+    """Marker corners in sheet mm, from ONE close frame where every marker decoded: the reference marker (lowest id)
+    defines the plane (its 4 corners = a side_mm square), the others are mapped through that homography."""
+    ref = min(dec)
+    sq = np.array([[0, 0], [side_mm, 0], [side_mm, side_mm], [0, side_mm]], float)
+    H, _ = cv2.findHomography(dec[ref].astype(float), sq)
+    return {i: cv2.perspectiveTransform(c.reshape(-1, 1, 2).astype(float), H).reshape(4, 2) for i, c in dec.items()}
+
+
+def per_marker_sheet(gray, dic, layout, margin=8):
+    """Like per_marker() for a loose sheet of markers with a known layout: needs >= 2 decoded markers."""
+    dec = sheet_detect(gray, dic, set(layout))
+    if len(dec) < 2:
+        return None
+    src = np.concatenate([layout[i] for i in dec])
+    dst = np.concatenate([dec[i] for i in dec])
+    H, _ = cv2.findHomography(src, dst, cv2.RANSAC, 3.0)
+    if H is None:
+        return None
+    h, w = gray.shape[:2]
+    rows = []
+    for i, c in layout.items():
+        q = cv2.perspectiveTransform(c.reshape(-1, 1, 2), H).reshape(4, 2)
+        if q[:, 0].min() < margin or q[:, 1].min() < margin or q[:, 0].max() > w - margin or q[:, 1].max() > h - margin:
+            continue
+        rows.append((i, float(min(np.linalg.norm(q[k] - q[(k + 1) % 4]) for k in range(4))), i in dec))
+    return {"rows": rows, "pts": {i: c.mean(0) for i, c in dec.items()}}
+
+
 def guided(cam, bcfg, a):
     """On-screen guided sweep: for each target marker size the window says COME CLOSER / STEP BACK / HOLD STILL and
     collects a.need still frames, then moves to the next size by itself. q = stop, s = skip this size."""
     targets = [48, 42, 36, 32, 28, 24, 20, 17]
     board = cc.make_board(bcfg)
+    sheet = None
+    if a.sheet:                                  # e.g. DICT_4X4_50:20-25 = loose markers on one sheet
+        dic, rng = a.sheet.split(":")
+        lo_id, hi_id = (int(x) for x in rng.split("-"))
+        sheet = {"dic": dic, "ids": set(range(lo_id, hi_id + 1)), "layout": None}
+    n_total = len(sheet["ids"]) if sheet else len(board.getIds())
     out = cc.DATA / "board_scale"
     out.mkdir(parents=True, exist_ok=True)
     csv = out / f"guided_{a.cam}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
@@ -314,36 +357,81 @@ def guided(cam, bcfg, a):
     cv2.resizeWindow(win, 1440, 900)
     allrows, prev, n, t0, quit_ = [], None, 0, time.time(), False
     bar = cc.progress(len(targets), "guided")
+    if sheet:                                    # step 0: learn the sheet layout (every marker decoded, held still)
+        lay, still_n, prevc = [], 0, None
+        while len(lay) < 5 and not quit_:
+            img = cam.read()
+            g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            dec = sheet_detect(g, sheet["dic"], sheet["ids"])
+            ctr = np.mean([c.mean(0) for c in dec.values()], axis=0) if dec else None
+            still = ctr is not None and prevc is not None and np.linalg.norm(ctr - prevc) < 3
+            prevc = ctr
+            if len(dec) == len(sheet["ids"]) and still:
+                lay.append(sheet_layout(dec, a.sheet_mm))
+            msg = (f"LAYOUT: hold the sheet CLOSE and still, all {len(sheet['ids'])} markers must be read "
+                   f"({len(dec)} now, {len(lay)}/5)")
+            v = cv2.resize(img, None, fx=0.5, fy=0.5)
+            cv2.rectangle(v, (0, 0), (v.shape[1], 110), (0, 0, 0), -1)
+            cv2.putText(v, "STEP 0: learn the sheet", (15, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (255, 255, 255), 3)
+            cv2.putText(v, msg, (15, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+            for c in dec.values():
+                cv2.polylines(v, [(c / 2).astype(int)], True, (0, 220, 0), 2)
+            cv2.imshow(win, v)
+            if os.environ.get("BOARD_SCALE_DUMP"):
+                cv2.imwrite(os.environ["BOARD_SCALE_DUMP"], v)
+            if (cv2.waitKey(1) & 0xFF) == ord("q") or (a.max_s and time.time() - t0 > a.max_s):
+                quit_ = True
+        if lay:
+            sheet["layout"] = {i: np.mean([L[i] for L in lay], axis=0) for i in lay[0]}
+            json.dump({str(i): c.tolist() for i, c in sheet["layout"].items()}, open(frames / "sheet_layout_mm.json", "w"))
     for k, tgt in enumerate(targets):
         got = 0
         while got < a.need and not quit_:
             img = cam.read()
             t = time.time() - t0
             g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            r = measure(g, bcfg)
-            size = r["marker_short_px"][1] if "k_short" in r else None
-            pm = per_marker(g, bcfg, board)                    # independent of measure(): works when it fails
-            # in view: markers FULLY inside the picture (board placed from its decoded markers); without >= 3 decoded
-            # markers only a whole-board blob count can tell (all 54 then count, at the measured size)
-            if pm is not None and pm["rows"]:
-                size = float(np.median([x[1] for x in pm["rows"]]))
-                n_in = len(pm["rows"])
-                if "centre" not in r:
-                    r["centre"] = np.mean([x for x in pm["pts"].values()], axis=0).tolist()
-            elif size is not None and r["source"].startswith("square blobs") and r["blobs"] >= r["expected"] - 2:
-                n_in = r["n_markers"]
+            if sheet:
+                pm = per_marker_sheet(g, sheet["dic"], sheet["layout"])
+                r = {}
+                size = None
+                if pm is not None and pm["rows"]:
+                    size = float(np.median([x[1] for x in pm["rows"]]))
+                    r["centre"] = np.mean(list(pm["pts"].values()), axis=0).tolist()
+                n_in = len(pm["rows"]) if pm is not None else 0
+                pts = pm["pts"] if pm is not None else None
+                whole = n_in >= a.min_in_view
+                speed = None
+                if pts is not None and prev is not None:
+                    common = set(pts) & set(prev[1])
+                    if common:
+                        speed = float(np.median([np.linalg.norm(pts[i] - prev[1][i]) for i in common])) / max(t - prev[0], 1e-3)
+                prev = (t, pts) if pts is not None else None
             else:
-                n_in = 0
-            whole = n_in >= a.min_in_view
-            pts = pm["pts"] if pm is not None else ({"c": np.array(r["centre"])} if size is not None else None)
-            speed = None
-            if pts is not None and prev is not None:
-                common = set(pts) & set(prev[1])
-                if common:
-                    speed = float(np.median([np.linalg.norm(pts[i] - prev[1][i]) for i in common])) / max(t - prev[0], 1e-3)
-            prev = (t, pts) if pts is not None else None
+                r = measure(g, bcfg)
+                size = r["marker_short_px"][1] if "k_short" in r else None
+                pm = per_marker(g, bcfg, board)                    # independent of measure(): works when it fails
+                # in view: markers FULLY inside the picture (board placed from its decoded markers); without >= 3 decoded
+                # markers only a whole-board blob count can tell (all 54 then count, at the measured size)
+                if pm is not None and pm["rows"]:
+                    size = float(np.median([x[1] for x in pm["rows"]]))
+                    n_in = len(pm["rows"])
+                    if "centre" not in r:
+                        r["centre"] = np.mean([x for x in pm["pts"].values()], axis=0).tolist()
+                elif size is not None and r["source"].startswith("square blobs") and r["blobs"] >= r["expected"] - 2:
+                    n_in = r["n_markers"]
+                else:
+                    n_in = 0
+                whole = n_in >= a.min_in_view
+                pts = pm["pts"] if pm is not None else ({"c": np.array(r["centre"])} if size is not None else None)
+                speed = None
+                if pts is not None and prev is not None:
+                    common = set(pts) & set(prev[1])
+                    if common:
+                        speed = float(np.median([np.linalg.norm(pts[i] - prev[1][i]) for i in common])) / max(t - prev[0], 1e-3)
+                prev = (t, pts) if pts is not None else None
             if size is None:
-                msg, col = "BOARD NOT FOUND - hold the whole board facing the camera", (0, 0, 255)
+                msg, col = ("SHEET NOT FOUND - hold it facing the camera (>= 2 markers must be read)" if sheet else
+                            "BOARD NOT FOUND - hold the whole board facing the camera"), (0, 0, 255)
             elif size > tgt * 1.15:
                 msg, col = "STEP BACK  (farther from the camera)", (0, 165, 255)
             elif size < tgt * 0.85:
@@ -372,7 +460,7 @@ def guided(cam, bcfg, a):
             cv2.putText(v, f"STEP {k + 1}/{len(targets)}: markers {tgt} px", (15, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.3,
                         (255, 255, 255), 3)
             cv2.putText(v, msg, (15, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.05, col, 3)
-            cv2.putText(v, f"markers fully in view: {n_in}/{len(board.getIds())}", (v.shape[1] - 330, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+            cv2.putText(v, f"markers fully in view: {n_in}/{n_total}", (v.shape[1] - 330, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
                         (255, 255, 255), 2)
             # gauge: 10..70 px, target band green, current size white line
             gx0, gx1, gy = 15, v.shape[1] - 15, 128
@@ -407,7 +495,7 @@ def guided(cam, bcfg, a):
     flog.close()
     cv2.destroyAllWindows()
     print(f"per-marker samples: {csv}; per-frame log: {csv.stem}_log.csv; frames + screens: {frames}")
-    report_sweep(allrows, bcfg, a)
+    report_sweep(allrows, dict(bcfg, dictionary=sheet["dic"]) if sheet else bcfg, a)
 
 
 def main():
@@ -418,6 +506,8 @@ def main():
     ap.add_argument("--sweep", type=float, default=0, help="seconds of live sampling (move the board near -> far)")
     ap.add_argument("--guided", action="store_true", help="on-screen guided sweep (COME CLOSER / STEP BACK / HOLD)")
     ap.add_argument("--max-s", type=float, default=0, help="guided: stop after this many seconds (0 = no limit)")
+    ap.add_argument("--sheet", help="guided with a loose marker sheet instead of a board, e.g. DICT_4X4_50:20-25")
+    ap.add_argument("--sheet-mm", type=float, default=38.0, help="marker side on the sheet (layout scale only)")
     ap.add_argument("--preset", help="board preset in boards/ (default charuco_9x12_30mm)")
     ap.add_argument("--min-in-view", type=int, default=None, help="guided: markers fully in the picture to count a frame")
     ap.add_argument("--need", type=int, default=8, help="guided: still frames per step")
@@ -437,7 +527,7 @@ def main():
         bcfg = dict(p, square_length_m=p["nominal_square_mm"] / 1000, marker_length_m=p["nominal_marker_mm"] / 1000)
         print(f"board: preset {name} at its printed size ({p['squares_x']}x{p['squares_y']}, {p['dictionary']})")
     if a.min_in_view is None:
-        a.min_in_view = max(6, int(0.4 * len(cc.make_board(bcfg).getIds())))
+        a.min_in_view = 4 if a.sheet else max(6, int(0.4 * len(cc.make_board(bcfg).getIds())))
     if a.image:
         img = cv2.imread(a.image)
         ann = Path(a.image).with_name(Path(a.image).stem + "_scale.jpg")

@@ -37,13 +37,16 @@ def snapshot(arm, listen_s=1.0, out=sys.stderr):
     out.write("\r\033[K")
     mode = arm.ctrl_mode()
     g = arm.gripper()
-    return {"ctrl_mode": mode, "mode_name": lf.CTRL_MODE.get(mode, "no 0x2A1 feedback"),
+    return {"talking": arm.talking(), "ctrl_mode": mode, "mode_name": lf.CTRL_MODE.get(mode, "no 0x2A1 feedback"),
             "arm_status": arm.status(), "leader_joints": arm.joints(max_age=0.2),
             "feedback_joints": arm.feedback_joints(), "leader_hz": arm.leader_hz(), "gripper": g,
             "faults": arm.motor_faults()}
 
 
 def show(arm, s):
+    if not s["talking"]:
+        print(f"{arm.channel}: SILENT: no frames from the arm at all (off, rebooting, or not sending in this mode)")
+        return
     print(f"{arm.channel}: ctrl_mode {s['ctrl_mode']} ({s['mode_name']}), arm_status {s['arm_status']} "
           f"({lf.ARM_STATUS.get(s['arm_status'], '?')})")
     if s["leader_joints"] is not None:
@@ -70,7 +73,7 @@ def wait_for(arm, want_leader, timeout=5.0):
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
         s = snapshot(arm, 0.5)
-        if is_leader(s) == want_leader:
+        if s["talking"] and is_leader(s) == want_leader:
             return s
     return s
 
@@ -100,6 +103,9 @@ def main(argv=None):
                 time.sleep(0.05)
             s = wait_for(arm, True)
             show(arm, s)
+            if not s["talking"]:
+                print("the arm went SILENT after the command (seen on this Piper X): power-cycle it, then `status`.")
+                return 1
             if not is_leader(s):
                 print("NOT in leader mode yet: power-cycle the right arm (keep CAN up), then run `status`.")
                 return 1
@@ -134,6 +140,9 @@ def main(argv=None):
                 time.sleep(0.05)
             s = wait_for(arm, False)
             show(arm, s)
+            if not s["talking"]:
+                print("the arm is SILENT, so the restore cannot be confirmed: power-cycle it, then run `status`.")
+                return 1
             if is_leader(s):
                 print("STILL in leader mode: power-cycle the right arm, then run `status`.")
                 return 1

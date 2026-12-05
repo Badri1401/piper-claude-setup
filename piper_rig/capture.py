@@ -15,6 +15,7 @@ Without --move the tool only READS the arm (move it your own way). With --move: 
 Keys: SPACE capture | x delete last capture | q finish | c close gripper (pivot, --move) | (with --move) """
 import argparse
 import json
+import os
 import time
 
 import cv2
@@ -93,6 +94,45 @@ def show(frame):
         cv2.rectangle(frame, (x0 - 15, y0 - th - 20), (x0 + tw + 15, y0 + 20), banner[1], -1)
         cv2.putText(frame, banner[0], (x0, y0), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 3)
     return frame
+CELL_NAMES = [["TOP-LEFT", "TOP", "TOP-RIGHT"], ["LEFT", "CENTRE", "RIGHT"], ["BOTTOM-LEFT", "BOTTOM", "BOTTOM-RIGHT"]]
+
+
+def coverage(frame, shape):
+    """intrinsics: 3x3 grid over the picture; a cell is covered by a capture with >= 5 corners in it. Uncovered cells
+    are outlined red, and the top line names the next one to fill (corners of the picture fix the lens distortion)."""
+    H, W = shape[:2]
+    cnt = np.zeros((3, 3), int)
+    near = 0
+    for r in rows:
+        px = np.array(r[view_cam]["px"])
+        span = px.max(0) - px.min(0)
+        near += span[0] * span[1] > 0.2 * W * H
+        hit = np.zeros((3, 3), int)
+        for x, y in px:
+            hit[min(int(y / H * 3), 2), min(int(x / W * 3), 2)] += 1
+        cnt += hit >= 5
+    h, w = frame.shape[:2]
+    for i in range(3):
+        for j in range(3):
+            p0, p1 = (j * w // 3, i * h // 3), ((j + 1) * w // 3 - 1, (i + 1) * h // 3 - 1)
+            ok = cnt[i, j] >= 2
+            cv2.rectangle(frame, p0, p1, (0, 200, 0) if ok else (0, 0, 255), 2 if ok else 3)
+            cv2.putText(frame, f"{cnt[i, j]}", (p0[0] + 8, p1[1] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+                        (0, 200, 0) if ok else (0, 0, 255), 2)
+    todo = [(cnt[i, j], CELL_NAMES[i][j]) for i in range(3) for j in range(3) if cnt[i, j] < 2]
+    if todo:
+        nxt = "NEXT: put the board in the " + min(todo)[1] + " of the picture (red boxes need 2 captures each)"
+    elif near < 4:
+        nxt = f"NEXT: board CLOSE to the camera, filling most of the picture, tilted ({near}/4 done)"
+    elif len(rows) < 20:
+        nxt = f"NEXT: tilt the board ~30 deg left/right/up/down in different places ({len(rows)}/20)"
+    else:
+        nxt = "ENOUGH: press q"
+    cv2.rectangle(frame, (0, h - 110), (w, h - 72), (0, 0, 0), -1)          # above the CAPTURED/REJECTED banner
+    cv2.putText(frame, nxt, (10, h - 82), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 255), 2)
+    return frame
+
+
 try:
     while True:
         img = cams[view_cam].read()
@@ -110,7 +150,12 @@ try:
                                                 "less glare, hold still")
         txt = f"{tag}: {len(rows)} captures | {n}/{NMAX} corners{extra}\n{(jog.msg if jog else msg)[:110]}{hint}"
         col = (0, 255, 0) if n >= a.min_corners else (0, 0, 255)
-        cv2.imshow(tag, show(cv2.resize(cc.draw(img, det, txt, col), None, fx=0.6, fy=0.6)))
+        disp = cv2.resize(cc.draw(img, det, txt, col), None, fx=0.6, fy=0.6)
+        if a.mode == "intrinsics":
+            disp = coverage(disp, img.shape)
+        cv2.imshow(tag, show(disp))
+        if os.environ.get("CAPTURE_DUMP"):                       # test: save what the operator sees
+            cv2.imwrite(os.environ["CAPTURE_DUMP"], disp)
         k = cv2.waitKey(30) & 0xFF
         ch = chr(k) if k < 255 else ""
         if ch == "q":
@@ -141,6 +186,9 @@ try:
             det = cc.detect(img, board)
             if det is None or len(det["ids"]) < a.min_corners:
                 say(f"REJECTED: {0 if det is None else len(det['ids'])} corners (need >= {a.min_corners})", False)
+                rj = out / "rejected"                               # keep it: why it failed can be checked later
+                rj.mkdir(exist_ok=True)
+                cv2.imwrite(str(rj / f"{a.mode}_{view_cam}_{time.strftime('%H%M%S')}.jpg"), img)
                 continue
             if a.mode == "handeye":
                 _, rms = cc.board_pose(det, board, K, D)

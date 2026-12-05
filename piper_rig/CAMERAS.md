@@ -19,7 +19,7 @@ recording on a new setup: the cameras do not always send the size they agree to.
 |---|---|---|---|---|
 | external | 2.3 | ZXCZ SC233HGS Dual | **3840x1080** | 3840x1200 |
 | left_wrist | 2.1 | zxcz_ar0234_mic (also a USB microphone) | 3840x1200 | 3840x1200 |
-| right_wrist | 2.2 | ZXCZ SC233HGS Dual | **3840x1080** | 3840x1200 |
+| right_wrist | 2.2 | zxcz_ar0234_mic (REPLACED 2026-12-04 22:30; was an SC233HGS that asked 3840x1080) | 3840x1200 | 3840x1200 |
 
 - All units enumerate as USB **1d6b:0004** (Linux Foundation gadget ID: the camera runs Linux as a UVC gadget), vendor
   string ZXCZ, bcdDevice 0x0510, UVC 1.10. The ID does not tell units apart: use the by-path name (it follows the USB
@@ -192,6 +192,31 @@ farther out on the table; frames `m_*.png`):
 - 4x4 not measured yet (all numbers above are DICT_5X5): `boards/charuco_5x7_38mm_test_A4.pdf` = the table boards'
   layout and dictionary on A4 (38 mm squares, 28 mm markers; render-back 24/24 at 38.04 mm). Print at 100 %, then
   `board_scale.py --cam external --guided --preset charuco_5x7_38mm_test`.
+- Right wrist camera REPLACED (22:30) by an ar0234: the old stored request (3840x1080, for the SC233HGS swap) made
+  `Cam` refuse it (got 3840x1080); `cam_probe.py --assign` (same three ports) fixed it: all three real 3840x1200.
+  Sharpness on the 9x12 board, edge width (lower = sharper): old right wrist 3.16-3.31 px, **new 1.92 px**, left wrist
+  (ar0234) 1.74, external 2.32. Horizontal banding seen only in a dark out-of-focus area in front of the lens (arm).
+  Its intrinsics must be measured on THIS unit (none were done before). Backup of the old calibration.json in the
+  session scratchpad only.
+- 38 mm sheet = DICT_4X4_50 ids 20-25 (all 6 read by the new right wrist at 23-26 px, tuned decoder). Guided sweep
+  with it: `board_scale.py --cam external --guided --sheet DICT_4X4_50:20-25` (step 0 learns the layout, sheet close).
+- **4x4 measured (sheet sweep 22:35, `guided_external_20261204_223522`, external camera, AUTO exposure, tuned
+  decoder; 8 steps x 8 still frames x 6 markers):** median marker 48, 48, 37, 36, 31, 26 px: **100 % decoded**
+  (smallest seen in those steps 24.6 px); 22 px: 81 %; 19 px: 100 %. Lower limit used from now on: **24.6 px** (every
+  marker decoded from there up). Caveats: 6 markers seen 8 times per step are correlated samples, not 48 independent
+  ones; loose markers on white paper, not inside a ChArUco board (check the printed board with `board_check.py`).
+- **Board decision numbers** (worst measured table scale 0.285 px/mm, cut by the 4.6 % tool error = 0.2725):
+
+  | Board | Worst marker px | x 24.6 px (measured all-decode size) | Corners (capture needs 12) |
+  |---|---|---|---|
+  | 5x7 / 110 mm, A1 | 22.3 | 0.91 (inside the 81-100 % zone) | 24 |
+  | 4x6 / 135 mm, A1 | 27.5 | 1.12 | 15 |
+  | **5x7 / 140 mm, A0** | **28.6** | **1.16** | **24 (2x)** |
+
+  1.5x everywhere (36.9 px at the worst spot) needs >= 135 mm markers: no 5x7 fits A0. A flat board's far edge cannot
+  reach 1.5x on this table; the buffer is 1.16x on the far row, more nearer, plus 2x on the corner count.
+  Far-edge reading needed (raw `board_scale` 5th pct) for 1.0x / 1.2x / 1.5x: 5x7/110 0.314 / 0.377 / 0.471;
+  4x6/135 0.255 / 0.306 / 0.382; 5x7/140 0.245 / 0.294 / 0.368 px/mm.
 - Big AprilTag: 0 decoded by OpenCV's four AprilTag families although it is ~100 px wide (so not a size problem):
   its family (bits outside the black ring) is not one OpenCV has. Not needed for ChArUco calibration.
 

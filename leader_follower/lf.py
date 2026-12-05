@@ -96,14 +96,24 @@ class _Arm:
             return 0.0
         return now - last[1]
 
-    def ctrl_mode(self):
-        m = self._frame(self.r._parser, "arm_status")
-        return None if m is None else int(getattr(m.msg.ctrl_mode, "value", m.msg.ctrl_mode))
+    def _status_msg(self, max_age=0.5):
+        a = self.age(self.r._parser, "arm_status")
+        return None if a is None or a > max_age else self.r._parser.arm_status.msg
 
-    def status(self):
-        """arm_status, 0 = normal; None = no 0x2A1 feedback."""
-        m = self._frame(self.r._parser, "arm_status")
-        return None if m is None else int(getattr(m.msg.arm_status, "value", m.msg.arm_status))
+    def ctrl_mode(self, max_age=0.5):
+        """ctrl_mode from 0x2A1; None if no 0x2A1 within max_age (a silent arm never shows its last cached mode)."""
+        m = self._status_msg(max_age)
+        return None if m is None else int(getattr(m.ctrl_mode, "value", m.ctrl_mode))
+
+    def status(self, max_age=0.5):
+        """arm_status, 0 = normal; None = no 0x2A1 within max_age."""
+        m = self._status_msg(max_age)
+        return None if m is None else int(getattr(m.arm_status, "value", m.arm_status))
+
+    def talking(self, max_age=0.5):
+        """True if the arm sent its status frame 0x2A1 or leader frames 0x155 within max_age."""
+        p = self.r._parser
+        return any(a is not None and a <= max_age for a in (self.age(p, "arm_status"), self.age(p, "leader_joint_12")))
 
     def feedback_joints(self, max_age=0.5):
         """Measured joints from 0x2A5-0x2A7, or None if any of the three is missing or older than max_age."""

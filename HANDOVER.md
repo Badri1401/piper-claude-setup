@@ -1,3 +1,40 @@
+# START HERE 2026-12-05: where calibration stopped (written 2026-12-04 23:00)
+**Goal now:** intrinsics of BOTH wrist cameras (runbook step 5), session `s1`, 9x12 / 30 mm board held by hand, no arm.
+
+**State**
+- Left wrist (`port 2.1`, ar0234): 8 captures in `~/piper_rig_data/sessions/s1/intrinsics_left_wrist.jsonl`, all
+  in the CENTRE ninth of the picture (corners reach x 565-1288 / 1920, y 130-750 / 1200). Solve: rms 0.33 px but only
+  8 views (needs >= 12) -> **NOT written**. Edges of the picture are missing: the lens distortion there is unmeasured.
+- Second try with the new coverage guide: 0 new captures; one SPACE was REJECTED with 8 corners (need >= 12). The
+  operator said "not working". Cause NOT known (no frame was saved then). `capture.py` now saves every rejected frame
+  to `sessions/s1/rejected/` so the next failure can be diagnosed from the picture.
+- Right wrist (`port 2.2`): camera REPLACED 2026-12-04 22:30 by an ar0234 (sharp: edge width 1.92 px, old 3.2).
+  `cam_probe --assign` redone (all three real 3840x1200; right wrist now asks 3840x1200). 0 intrinsics captures.
+- External (`port 2.3`, SC233HGS): 0 intrinsics captures (window opened earlier, closed with 0).
+
+**Changed today (tested 22:45 after the last change: test_claude 13/13, selftest_calib 17/17; dream-sample
+selftest_calib 17/17; piper_rig mirrored to ~/Documents/dream-sample, NOT committed there. Not re-run tonight:
+rig_calib selftest, dream-sample test_all)**
+- `calib_core.detector_params()`: tuned marker decoding (cell centres, 10 px/cell, error correction 1.0). The default
+  found 5-8 % of ChArUco corners at 20-38 px markers on these soft cameras; tuned 71-98 %; 0/2543 wrong corners.
+- `capture.py` intrinsics: 3x3 coverage grid (red = needs 2 captures, green = done) + yellow "NEXT: put the board in
+  the ..." line; rejected frames saved.
+- `board_scale.py`: px/mm + marker size at a placement; `--guided` on-screen sweep (COME CLOSER / STEP BACK / HOLD
+  STILL), `--sheet DICT_4X4_50:20-25` for the 38 mm marker sheet, `--preset`, `--exposure`; logs every frame.
+- Board decision (piper_rig/CAMERAS.md "Board decision numbers"): DICT_4X4 decodes 100 % from 24.6 px on the external
+  camera; print `boards/charuco_5x7_140mm_A0.pdf` (worst marker 28.6 px = 1.16x, 24 corners = 2x). TODO G7.
+
+**Tomorrow, in order**
+1. Open the left wrist window: `.venv/bin/python piper_rig/capture.py intrinsics --cam left_wrist --session s1`
+   (CAN not needed). Hold the 9x12 board 25-60 cm from the LEFT gripper camera; follow the yellow NEXT line.
+2. If REJECTED again: look at `~/piper_rig_data/sessions/s1/rejected/*.jpg` (board cut off? too small? glare? fingers
+   on the pattern?). The capture needs >= 12 corners (`--min-corners`); near the picture edge part of the board may be
+   outside: hold it so it OVERLAPS the red box, not centred in it.
+3. `solve.py intrinsics --cam left_wrist --session s1` (pass: views >= 12, rms <= 1.0 px). Then right_wrist, then
+   external (carry the board around the table).
+4. Open questions for the operator: is 38 mm the black square of the sheet markers; were the arms moved by hand
+   (left wrist view changed 21:55); board.json 270 / 5 mm still the runbook example, not measured.
+
 # Handover update 2026-12-04 21:10: table board, board presets, test fixes
 - External camera on the table: 0/88 corners of the 9x12/30 mm board (markers ~11 px; tuning/upscaling/CLAHE: still 0).
   Simulation: reliable from ~27-30 px. New presets `piper_rig/boards/`: 5x7/110 mm (~46 px, 24 corners, 24/24 when
@@ -23,6 +60,9 @@
   exposure. Default OpenCV decoding was unusable with these soft cameras. Next: print the A4 4x4 test board
   (`charuco_5x7_38mm_test_A4.pdf`) and run `board_scale.py --guided --preset charuco_5x7_38mm_test` to get the real
   4x4 curve, then pick the table board.
+- 22:35 4x4 sheet sweep (external, auto exp, tuned decoder): 100 % decoded from 24.6 px (81-100 % at 18-24 px). Board
+  pick: 5x7/140 on A0 (worst marker 28.6 px = 1.16x, 24 corners = 2x the 12 needed). Right wrist camera REPLACED by an
+  ar0234 (edge width 1.92 px, was 3.2): re-assigned with cam_probe (asks 3840x1200 now); needs its own intrinsics.
 - Open: wrist cameras' view of a 550x770 board at hand-eye height (needs >= 12 corners); board.json 270/5 mm unconfirmed.
 
 # Handover update 2026-12-04 20:15: cameras at 3840x1200, H.264 recording

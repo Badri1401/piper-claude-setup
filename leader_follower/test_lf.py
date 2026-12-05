@@ -318,6 +318,27 @@ def t_leader_mode_virtual():
         spy.shutdown()
 
 
+def t_silent_arm():
+    """An arm that sends nothing (as the real right arm did after 0xFA) is reported SILENT: no cached ctrl_mode, and
+    `restore` / `set` never print OK for it."""
+    import can
+    import leader_mode
+    tx = can.Bus(interface="virtual", channel="lf_silent")
+    for _ in range(5):                                      # one burst of status (ctrl_mode 2), then silence
+        tx.send(frame(0x2A1, bytes([2, 0, 1, 0, 0, 0, 0, 0])))
+    so, buf = sys.stdout, io.StringIO()
+    try:
+        sys.stdout = buf
+        rc_restore = leader_mode.main(["restore", "--can", "lf_silent", "--interface", "virtual", "--yes"])
+        rc_set = leader_mode.main(["set", "--can", "lf_silent", "--interface", "virtual", "--yes"])
+    finally:
+        sys.stdout = so
+        tx.shutdown()
+    out = buf.getvalue()
+    assert rc_restore == 1 and rc_set == 1, (rc_restore, rc_set, out)
+    assert "SILENT" in out and "OK" not in out and "teaching" not in out, out
+
+
 def t_main_fake():
     """teleop.py --fake end to end through main(), plus argument checks."""
     so, se = sys.stdout, sys.stderr
@@ -346,7 +367,7 @@ def t_source_rules():
 
 
 TESTS = [t_math, t_leader_frames, t_follower_sends, t_sync_then_track, t_stops, t_leader_hold_then_resume,
-         t_end_to_end_virtual, t_leader_mode_virtual, t_main_fake, t_source_rules]
+         t_end_to_end_virtual, t_leader_mode_virtual, t_silent_arm, t_main_fake, t_source_rules]
 
 if __name__ == "__main__":
     ok, t0 = 0, time.time()

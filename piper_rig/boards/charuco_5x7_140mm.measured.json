@@ -1,0 +1,15 @@
+{
+ "squares_x": 5,
+ "squares_y": 7,
+ "nominal_square_mm": 140,
+ "nominal_marker_mm": 105,
+ "dictionary": "DICT_4X4_50",
+ "legacy_pattern": false,
+ "paper": "A0",
+ "square_length_m": 0.14,
+ "marker_length_m": 0.105,
+ "measured": true,
+ "squares_mm": 700.0,
+ "thickness_mm": 2.0,
+ "preset": "charuco_5x7_140mm"
+}

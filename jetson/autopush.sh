@@ -38,7 +38,8 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 
 if git rev-parse -q --verify "@{u}" >/dev/null; then
-  [ "$(git rev-list --count "@{u}..HEAD")" -gt 0 ] || skip "nothing to push"
+  ahead=$(git rev-list --count "@{u}..HEAD" 2>&1) || skip "FAILED: git cannot read the history (damaged repo? run git fsck): $ahead"
+  [ "$ahead" -gt 0 ] || skip "nothing to push"
   git push -q origin "$branch" && echo "$(ts) pushed $branch" \
     || echo "$(ts) push FAILED (offline, or remote has new commits: run git pull --rebase by hand)"
 else

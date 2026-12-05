@@ -79,6 +79,11 @@ You run every `sudo` and hardware command.
 - [ ] G2 C1: `can_left` / `can_right` up.
 - [x] G3 three cameras on USB (2026-12-04 18:50: two SC233HGS, one ar0234_mic listed; not yet probed).
 - [ ] G4 runbook step 2: board measured with a ruler and its thickness.
+- [ ] G8 Wrist intrinsics (2026-12-04, NOT done): left 8 captures, all centre -> solve refused (needs >= 12 + edges);
+  right wrist camera replaced (ar0234), 0 captures. Start: HANDOVER.md "START HERE 2026-12-05".
+- [ ] G7 Print `piper_rig/boards/charuco_5x7_140mm_A0.pdf` (A0, 100 %, matte, rigid); `board_print.py charuco_5x7_140mm --use`;
+  measure; tape it (long side across, far edge where `board_scale.py` reads >= 0.245 px/mm); `board_check.py --cam
+  external` must show >= 20/24 corners. Numbers: piper_rig/CAMERAS.md "Board decision numbers".
 - [ ] G6 Table board for steps 6-10 (2026-12-04): external camera reads 0 corners of the 9x12/30 mm board on the table
   (markers ~11 px). Print `piper_rig/boards/charuco_5x7_110mm_A1.pdf` (or `charuco_6x8_90mm_A1.pdf`) on A1 at 100 %,
   matte, on foam board; `board_print.py <preset> --use`; measure (`--squares-mm`); session `s2`.
