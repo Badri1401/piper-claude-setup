@@ -2,6 +2,8 @@
 """Solve the captured data and write the results into the calibration file (old file kept in backups/).
 
   python piper_rig/solve.py intrinsics --cam left_wrist --session s1
+  python piper_rig/solve.py intrinsics --cam left_wrist --from handeye --session s2   # lens from the hand-eye captures
+  python piper_rig/solve.py intrinsics --cam external --from fixed --session s2       # fixed camera, fixed board
   python piper_rig/solve.py handeye    --arm left --session s1        # needs that wrist camera's intrinsics
   python piper_rig/solve.py world      --session s1                   # needs handeye of BOTH arms, same board placement
   python piper_rig/solve.py pivot      --arm left --session s1        # needs handeye of that arm (pinch-touch gate)
@@ -26,6 +28,9 @@ ap.add_argument("what", choices=["intrinsics", "handeye", "world", "pivot"])
 ap.add_argument("--session", required=True)
 ap.add_argument("--cam", choices=cc.CAMS)
 ap.add_argument("--arm", choices=cc.ARMS)
+ap.add_argument("--from", dest="src", choices=["intrinsics", "handeye", "fixed"], default="intrinsics",
+                help="intrinsics: which captures. handeye = the wrist camera views of that arm's hand-eye session; "
+                     "fixed = external camera, ONE fixed view of the table board (focal length only, no distortion)")
 ap.add_argument("--exclude", type=int, nargs="*", default=[], help="capture numbers to leave out")
 a = ap.parse_args()
 
@@ -59,10 +64,60 @@ def M(T):
 
 boards = cal.setdefault("board_placements", {}).setdefault(a.session, {})
 
-if a.what == "intrinsics":
+if a.what == "intrinsics" and a.src == "fixed":
+    # the external camera never moves and the board is taped down: every capture is the same view, with different
+    # corners hidden by the arms. Merge them (median pixel per corner id) into one view.
+    if a.cam != "external":
+        ap.error("--from fixed: only --cam external")
+    rows = []
+    for tag in ("handeye_left", "handeye_right", "intrinsics_external"):
+        p = sdir / f"{tag}.jsonl"
+        if p.exists():
+            rows += [r for r in (json.loads(l) for l in p.read_text().splitlines())
+                     if r.get("external")]                     # --exclude does not apply here
+    if not rows:
+        sys.exit(f"no external camera views in session {a.session}: capture handeye (or intrinsics --cam external) first")
+    seen = {}
+    for r in rows:
+        for i, xy in zip(np.ravel(r["external"]["ids"]), np.reshape(r["external"]["px"], (-1, 2))):
+            seen.setdefault(int(i), []).append(xy)
+    ids = sorted(seen)
+    px = np.array([np.median(seen[i], axis=0) for i in ids])
+    jit = max(float(np.max(np.linalg.norm(np.array(seen[i]) - px[k], axis=1))) for k, i in enumerate(ids))
+    size = rows[0]["external"]["size"]
+    nmax = len(cc.board_corners(board))
+    res = cm.intrinsics_fixed_view(ids, px, board, size)
+    print(f"      {len(rows)} captures merged: {len(ids)}/{nmax} corners seen; max corner jitter {jit:.2f} px")
+    row("corners", len(ids), ">= 12", len(ids) >= 12, "{:d}")
+    row("corner jitter px (camera/board moved?)", jit, "<= 3", jit <= 3.0)
+    row("reprojection rms px (proposed)", res["rms_px"], f"<= {LIM['intr_rms_px']}", res["rms_px"] <= LIM["intr_rms_px"])
+    K = np.array(res["K"])
+    dd = abs(res["dist_k1_m"] - res["dist_m"]) * 1000
+    print(f"      f {K[0, 0]:.1f} px, principal point fixed at the centre ({K[0, 2]:.1f}, {K[1, 2]:.1f}), distortion 0 (not measurable)")
+    print(f"      camera {res['dist_m'] * 1000:.0f} mm from the board origin. With k1 free: f {res['f_k1']:.1f}, k1 {res['k1']:+.3f}, "
+          f"distance {res['dist_k1_m'] * 1000:.0f} mm -> expect about +-{dd:.0f} mm on this camera's pose")
+    if size != cal["cameras"]["external"]["intrinsics"]["size"]:
+        fails.append("size")
+        print(f"FAIL  image size {size} != calibration file {cal['cameras']['external']['intrinsics']['size']}")
+    if not fails:
+        cal["cameras"]["external"]["intrinsics"].update(
+            K=res["K"], D=res["D"], size=size, rms_px=res["rms_px"], n_views=1, n_corners=len(ids),
+            model="pinhole, one fixed view: f only, principal point = centre, no distortion",
+            pose_uncertainty_mm=round(dd, 1),
+            _source=f"solve.py intrinsics --from fixed ({len(rows)} captures merged), session {a.session}, {cc.now()}")
+        cc.save_calib(cal, what=f"intrinsics external, fixed view ({a.session})")
+
+elif a.what == "intrinsics":
     if not a.cam:
         ap.error("--cam")
-    rows = load(f"intrinsics_{a.cam}")
+    if a.src == "handeye":
+        if not a.cam.endswith("_wrist"):
+            ap.error("--from handeye: only a wrist camera (the external camera sees the board from one place only)")
+        rows = [r for r in load(f"handeye_{a.cam[:-len('_wrist')]}") if r.get(a.cam)]
+    else:
+        rows = load(f"intrinsics_{a.cam}")
+    if not rows:
+        sys.exit(f"no {a.cam} views in session {a.session}")
     views = [{"ids": np.array(r[a.cam]["ids"]), "px": np.array(r[a.cam]["px"])} for r in rows]
     size = rows[0][a.cam]["size"]
     res = cm.intrinsics(views, board, size)
@@ -77,7 +132,7 @@ if a.what == "intrinsics":
         print(f"FAIL  image size {size} != calibration file {cal['cameras'][a.cam]['intrinsics']['size']}")
     if not fails:
         cal["cameras"][a.cam]["intrinsics"].update(K=res["K"], D=res["D"], size=size, rms_px=res["rms_px"],
-                                                   n_views=res["n_views"], _source=f"solve.py intrinsics, session {a.session}, {cc.now()}")
+                                                   n_views=res["n_views"], _source=f"solve.py intrinsics --from {a.src}, session {a.session}, {cc.now()}")
         cc.save_calib(cal, what=f"intrinsics {a.cam} ({a.session})")
 
 elif a.what == "handeye":

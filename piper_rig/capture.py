@@ -67,7 +67,12 @@ if ext_ok:
     cams["external"] = cc.Cam(cal["cameras"]["external"]["device"], cal["cameras"]["external"]["stream"])
 K = D = None
 if a.mode == "handeye":
-    K, D = cc.KD(cal, view_cam)
+    if cal["cameras"][view_cam]["intrinsics"].get("K") is not None:
+        K, D = cc.KD(cal, view_cam)
+    else:   # no lens calibration yet: these captures also give it (solve.py intrinsics --from handeye); no PnP check
+        print(f"{view_cam}: no intrinsics yet. Captures are kept WITHOUT the PnP check; solve them first with\n"
+              f"  solve.py intrinsics --cam {view_cam} --from handeye --session {a.session}\n"
+              "Spread the board over the whole picture (coverage grid) and tilt the camera: 15-20 captures.")
 arm = jog = None
 if a.mode != "intrinsics":
     arm = cc.open_arm(cal["arms"][a.arm]["can"])
@@ -139,7 +144,7 @@ try:
         det = cc.detect(img, board)
         n = 0 if det is None else len(det["ids"])
         extra = ""
-        if a.mode == "handeye" and det is not None and n >= 6:
+        if a.mode == "handeye" and K is not None and det is not None and n >= 6:
             _, rms = cc.board_pose(det, board, K, D)
             extra = f"  pnp {rms:.2f}px"
         if a.mode == "handeye" and len(rows) >= 2:
@@ -151,7 +156,7 @@ try:
         txt = f"{tag}: {len(rows)} captures | {n}/{NMAX} corners{extra}\n{(jog.msg if jog else msg)[:110]}{hint}"
         col = (0, 255, 0) if n >= a.min_corners else (0, 0, 255)
         disp = cv2.resize(cc.draw(img, det, txt, col), None, fx=0.6, fy=0.6)
-        if a.mode == "intrinsics":
+        if a.mode == "intrinsics" or (a.mode == "handeye" and K is None):
             disp = coverage(disp, img.shape)
         cv2.imshow(tag, show(disp))
         if os.environ.get("CAPTURE_DUMP"):                       # test: save what the operator sees
@@ -190,7 +195,7 @@ try:
                 rj.mkdir(exist_ok=True)
                 cv2.imwrite(str(rj / f"{a.mode}_{view_cam}_{time.strftime('%H%M%S')}.jpg"), img)
                 continue
-            if a.mode == "handeye":
+            if a.mode == "handeye" and K is not None:
                 _, rms = cc.board_pose(det, board, K, D)
                 if rms > a.max_rms_px:
                     say(f"REJECTED: PnP rms {rms:.2f} px > {a.max_rms_px} (blur / glare / not flat)", False)

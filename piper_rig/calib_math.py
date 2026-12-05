@@ -22,6 +22,25 @@ def intrinsics(views, board, size):
     return {"K": K.tolist(), "D": D.reshape(-1).tolist(), "rms_px": float(rms), "per_view_px": per, "n_views": len(views)}
 
 
+def intrinsics_fixed_view(ids, px, board, size):
+    """A camera that never moves and sees one fixed board: one view cannot give distortion, so solve the focal length
+    only (fx = fy, principal point at the picture centre, no distortion). Also fits f + k1 to show how much the answer
+    depends on the unmodelled distortion. -> dict(K, D, rms_px, n_corners, f_k1, k1, dist_m, dist_k1_m)."""
+    obj = [board_corners(board)[np.asarray(ids)].astype(np.float32).reshape(-1, 1, 3)]
+    img = [np.asarray(px, np.float32).reshape(-1, 1, 2)]
+    W, H = size
+    K0 = np.array([[0.4 * W, 0, (W - 1) / 2], [0, 0.4 * W, (H - 1) / 2], [0, 0, 1]])
+    base = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO |
+            cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3)
+    out = {}
+    for tag, fl in (("f", base | cv2.CALIB_FIX_K1), ("f_k1", base)):
+        rms, K, D, rv, tv = cv2.calibrateCamera(obj, img, (int(W), int(H)), K0.copy(), np.zeros(5), flags=fl)
+        out[tag] = (float(rms), K, D.reshape(-1), float(np.linalg.norm(tv[0])))
+    rms, K, D, dist = out["f"]
+    return {"K": K.tolist(), "D": [0.0] * 5, "rms_px": rms, "n_corners": len(ids), "dist_m": dist,
+            "f_k1": float(out["f_k1"][1][0, 0]), "k1": float(out["f_k1"][2][0]), "dist_k1_m": out["f_k1"][3]}
+
+
 def hand_eye(T_base_flange, T_cam_board):
     """Eye-in-hand: camera on the flange, board fixed. -> dict with T_flange_cam, T_base_board, quality numbers.
     Every OpenCV method is tried; the one whose board poses agree best (smallest spread) is kept."""

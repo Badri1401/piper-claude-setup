@@ -97,6 +97,20 @@ $PY piper_rig/arm_probe.py
 ```
 Expected: per arm `usb ...  firmware {...}` and a flange pose. Fail: `CAN interface ... not found` -> step 1.
 
+### 5-9 short route used on the rig (2026-12-05): board taped first, no board held by hand
+The A0 5x7/140 board is taped on the table (session `s2`). Per arm, ONE `capture.py handeye --move` session (step 7)
+gives both the wrist camera's lens and its hand-eye; the fixed external camera gets f only from its one view.
+```bash
+$PY piper_rig/capture.py handeye --arm left --session s2 --move     # 15-20 captures; no intrinsics yet = no PnP check, coverage grid shown
+$PY piper_rig/solve.py intrinsics --cam left_wrist --from handeye --session s2
+$PY piper_rig/solve.py intrinsics --cam external   --from fixed   --session s2   # merges the external views of all captures
+$PY piper_rig/solve.py handeye --arm left --session s2               # then the same three for --arm right, then step 9
+```
+Limits as below (wrist: views >= 12, rms <= 1 px; hand-eye: >= 10 captures, rotation range >= 30 deg). The external
+camera's distortion is NOT measured (one view): K = f only, principal point at the centre, D = 0; the solve prints how
+far its pose moves when k1 is let free (about 40 mm on 2026-12-05). Good enough for the world solve, which takes the
+arm bases from the two hand-eyes; not for turning external pixels into 3-D points.
+
 ### 5. Intrinsics of each camera (T2; no arm motion; ~5 min per camera)
 ```bash
 $PY piper_rig/capture.py intrinsics --cam left_wrist  --session s1

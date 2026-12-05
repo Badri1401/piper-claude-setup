@@ -260,6 +260,24 @@ if okc and chk.returncode == 0:
     check("end to end: claude rig.json generated", cl.returncode == 0 and (tmp / "rig.json").exists(), cl.stderr[-200:])
 bar.step(note="end to end")
 
+# 7b. the rig's real plan (2026-12-05): board taped, wrist lenses from the hand-eye captures, external camera from its
+# one fixed view (f only). Truth: f = 1000 px; the true principal point is 4.5 / 10.5 px off the centre that is assumed.
+fv = cm.intrinsics_fixed_view(edet["ids"].ravel(), edet["px"].reshape(-1, 2), BOARD, (W, H))
+check("external, one fixed view: f within 3 %", abs(fv["K"][0][0] / 1000 - 1) < 0.03 and fv["rms_px"] < 1.0,
+      f"f {fv['K'][0][0]:.1f} (k1 free: {fv['f_k1']:.1f}), {fv['n_corners']} corners, rms {fv['rms_px']:.2f} px")
+ses2 = tmp / "sessions" / "e2e_fixed"; ses2.mkdir(parents=True)
+shutil.copy(ses / "handeye_left.jsonl", ses2 / "handeye_left.jsonl")
+okf, logf = True, []
+for c in (["--cam", "left_wrist", "--from", "handeye"], ["--cam", "external", "--from", "fixed"]):
+    p = subprocess.run([py, str(cc.HERE / "solve.py"), "intrinsics", *c, "--session", "e2e_fixed"], env=env,
+                       capture_output=True, text=True)
+    okf &= p.returncode == 0 and "FAIL" not in p.stdout
+    logf.append(p.stdout + p.stderr)
+calf = json.loads((tmp / "calibration.json").read_text())["cameras"]
+fl, fe = calf["left_wrist"]["intrinsics"]["K"][0][0], calf["external"]["intrinsics"]["K"][0][0]
+check("solve.py intrinsics --from handeye / --from fixed", okf and abs(fl / 1000 - 1) < 0.01 and abs(fe / 1000 - 1) < 0.03,
+      f"left wrist fx {fl:.1f}, external f {fe:.1f}" + ("" if okf else "\n" + "\n".join(logf)))
+
 # 12. cam_modes: picture size read from inside the stream (the SC233HGS says 1200 rows over USB, sends 1080)
 import cam_modes as cmo  # noqa: E402
 sc = cmo.h264_sps_size(bytes.fromhex("674d0032963540780113f2cdc040405000005dc00015f90840"))   # SC233HGS, 2026-12-04
