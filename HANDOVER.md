@@ -1,3 +1,21 @@
+# Calibration 2026-12-05 (session s2, A0 board 5x7/140 taped on the table)
+- Board: 5 squares = 700 mm (operator), thickness 2 mm (read from "700 mm 2."; CONFIRM). Active board.json = A0 preset.
+- New route (runbook "5-9 short route"): per arm ONE `capture.py handeye --move` gives the wrist lens
+  (`solve.py intrinsics --from handeye`) and the hand-eye; the fixed external camera gets f only from its one view
+  (`--from fixed`, corners merged over all captures, kept where >= 2 captures agree within 1 px).
+- capture.py: other cameras shown beside the main view (fits 1920 px); started without a terminal, `--move` asks ENTER
+  in the window (the operator at the rig enables the arm, not Claude).
+- Results in ~/piper_rig_data/calibration.json:
+  - left_wrist lens: 13 views, 0.55 px, fx 650.9 fy 653.5 cx 951.5 cy 578.4. PASS.
+  - external: f 614.8 px, 19/24 corners, 0.89 px, distortion not measured; pose about +-20-30 mm (f moves 615-642 with
+    the corner set). PASS.
+  - left hand-eye: camera 99 mm from the flange; board spread 18.8 mm / ~1 deg, LOO 7.3 mm: FAILS the proposed 5 mm,
+    ACCEPTED by the operator (TODO F4: play in arm and camera mount; joint fit 8.4 px = arm pose vs camera ~1 deg).
+- Right side: `can_right` up; right wrist camera (USB 2.2) NOT detected since the 16:36 boot: reseat its cable.
+- Git: 2026-12-04 22:51 commit lost in a power cut (8 empty objects); repaired, re-committed (e892239);
+  core.fsyncObjectFiles=true; autopush.sh now logs a damaged repo as FAILED. Backup ~/piper-claude-setup.git-backup-2026-12-05.tgz.
+- Next: right arm handeye (same route), then `solve.py world --session s2`, then pivot (touch test) both arms.
+
 # START HERE 2026-12-05: where calibration stopped (written 2026-12-04 23:00)
 **Goal now:** intrinsics of BOTH wrist cameras (runbook step 5), session `s1`, 9x12 / 30 mm board held by hand, no arm.
 

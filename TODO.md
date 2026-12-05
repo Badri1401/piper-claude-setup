@@ -63,6 +63,12 @@ You run every `sudo` and hardware command.
   J2 reads 2.8°, outside the SDK's 0..180°. Cause unknown. Done when: cause found, flags clear, all joints in limits.
   Update: flags cleared after a power cycle; `home.py` then reached home on `can1` and, earlier, `can2` (all joints 0.0°,
   6/6 enabled, no flags). The cause of the stall is still unknown, so F3 stays open.
+- [ ] F4 Left hand-eye ACCEPTED at ~1° / 18.8 mm board spread (LOO 7.3 mm; proposed limit 5 mm), operator decision
+  2026-12-05 (`calibration.json` → `cameras.left_wrist.extrinsics.accepted`). Each view fits the board at 0.4-0.7 px,
+  but a joint fit (camera mount + board + lens free, arm poses fixed) still leaves 8.4 px: the arm's reported pose and
+  the camera disagree by ~1° between poses, not the lens. Operator: slight play in the arm and in the wrist-camera mount.
+  Effect: base position / table height from this arm good to ~1-2 cm; the touch test (pivot) is the independent check.
+  Done when: mount stiffened (or arm joint zeros checked) and a recapture passes 5 mm, or the operator closes it.
 
 ## Verification run 2026-12-04 (Jetson, both arms, nothing moved)
 - Offline: `test_claude.py` 12/12, `sdk_check.py` 4/4; fake runs of pose_check, ee_check, home, joint_test, gripper pass.

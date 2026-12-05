@@ -32,6 +32,8 @@ ap.add_argument("--from", dest="src", choices=["intrinsics", "handeye", "fixed"]
                 help="intrinsics: which captures. handeye = the wrist camera views of that arm's hand-eye session; "
                      "fixed = external camera, ONE fixed view of the table board (focal length only, no distortion)")
 ap.add_argument("--exclude", type=int, nargs="*", default=[], help="capture numbers to leave out")
+ap.add_argument("--accept", metavar="REASON", help="handeye: write even if only (proposed) limits fail; the reason "
+                "and the failing numbers are stored with the result (the operator's decision, not a new limit)")
 a = ap.parse_args()
 
 cal = cc.load_calib()
@@ -62,6 +64,38 @@ def M(T):
     return np.asarray(T, float).round(9).tolist()
 
 
+def external_rows():
+    """Every capture of this session that holds an external camera view (both arms' hand-eye, intrinsics)."""
+    rows = []
+    for tag in ("handeye_left", "handeye_right", "intrinsics_external"):
+        p = sdir / f"{tag}.jsonl"
+        if p.exists():
+            rows += [r for r in (json.loads(l) for l in p.read_text().splitlines()) if r.get("external")]
+    return rows
+
+
+def merge_fixed(rows):
+    """The external camera never moves and the board is taped down: every capture is the same view, with different
+    corners hidden by the arms. A corner half hidden by a gripper is found a few px off: keep a corner only where
+    >= 2 captures agree within 1 px (median of those). -> ids, px, dropped, median jitter, corners seen."""
+    seen = {}
+    for r in rows:
+        for i, xy in zip(np.ravel(r["external"]["ids"]), np.reshape(r["external"]["px"], (-1, 2))):
+            seen.setdefault(int(i), []).append(xy)
+    ids, px, dropped, jits = [], [], [], []
+    for i in sorted(seen):
+        obs = np.array(seen[i])
+        dev = np.linalg.norm(obs - np.median(obs, axis=0), axis=1)
+        good = obs[dev <= 1.0]
+        jits.append(float(dev.max()))
+        if len(good) >= 2 and (len(obs) > 2 or len(good) == len(obs)):
+            ids.append(i)
+            px.append(np.median(good, axis=0))
+        else:
+            dropped.append(i)
+    return ids, np.array(px), dropped, float(np.median(jits)), len(seen)
+
+
 boards = cal.setdefault("board_placements", {}).setdefault(a.session, {})
 
 if a.what == "intrinsics" and a.src == "fixed":
@@ -69,27 +103,19 @@ if a.what == "intrinsics" and a.src == "fixed":
     # corners hidden by the arms. Merge them (median pixel per corner id) into one view.
     if a.cam != "external":
         ap.error("--from fixed: only --cam external")
-    rows = []
-    for tag in ("handeye_left", "handeye_right", "intrinsics_external"):
-        p = sdir / f"{tag}.jsonl"
-        if p.exists():
-            rows += [r for r in (json.loads(l) for l in p.read_text().splitlines())
-                     if r.get("external")]                     # --exclude does not apply here
+    rows = external_rows()                                     # --exclude does not apply here
     if not rows:
         sys.exit(f"no external camera views in session {a.session}: capture handeye (or intrinsics --cam external) first")
-    seen = {}
-    for r in rows:
-        for i, xy in zip(np.ravel(r["external"]["ids"]), np.reshape(r["external"]["px"], (-1, 2))):
-            seen.setdefault(int(i), []).append(xy)
-    ids = sorted(seen)
-    px = np.array([np.median(seen[i], axis=0) for i in ids])
-    jit = max(float(np.max(np.linalg.norm(np.array(seen[i]) - px[k], axis=1))) for k, i in enumerate(ids))
+    ids, px, dropped, jit, nseen = merge_fixed(rows)
     size = rows[0]["external"]["size"]
     nmax = len(cc.board_corners(board))
+    print(f"      {len(rows)} captures merged: {nseen}/{nmax} corners seen, {len(ids)} kept (>= 2 agree within 1 px), "
+          f"dropped {dropped}")
+    row("corners kept", len(ids), ">= 12", len(ids) >= 12, "{:d}")
+    row("median corner jitter px (camera/board moved?)", jit, "<= 1", jit <= 1.0)
+    if len(ids) < 4:
+        sys.exit("too few corners to solve")
     res = cm.intrinsics_fixed_view(ids, px, board, size)
-    print(f"      {len(rows)} captures merged: {len(ids)}/{nmax} corners seen; max corner jitter {jit:.2f} px")
-    row("corners", len(ids), ">= 12", len(ids) >= 12, "{:d}")
-    row("corner jitter px (camera/board moved?)", jit, "<= 3", jit <= 3.0)
     row("reprojection rms px (proposed)", res["rms_px"], f"<= {LIM['intr_rms_px']}", res["rms_px"] <= LIM["intr_rms_px"])
     K = np.array(res["K"])
     dd = abs(res["dist_k1_m"] - res["dist_m"]) * 1000
@@ -158,17 +184,35 @@ elif a.what == "handeye":
     if np.linalg.norm(X[:3, 3]) > 0.2:
         fails.append("distance")
         print("FAIL  wrist camera more than 0.2 m from the flange: wrong arm/camera pairing?")
-    # external camera: board pose in it at every capture that saw the board
-    ext = [r for r in rows if r.get("external")]
+    # external camera: board pose from the merged fixed view (all captures of the session; the arms hide different
+    # corners in each, so one PnP per capture would mostly measure the occlusion, not the camera)
+    ext = external_rows()
     if ext and cal["cameras"]["external"]["intrinsics"].get("K") is not None:
         Ke, De = cc.KD(cal, "external")
-        Te = [cc.solve_pnp(cc.board_corners(board)[r["external"]["ids"]], np.array(r["external"]["px"]), Ke, De)[0] for r in ext]
-        sp = cc.T_spread(Te)
-        row("external board spread mm (proposed)", sp[0], f"<= {LIM['ext_spread_mm']}", sp[0] <= LIM["ext_spread_mm"])
-        boards["T_external_board"] = M(cc.T_mean(Te))
+        eids, epx, _, _, _ = merge_fixed(ext)
+        if len(eids) >= 6:
+            Te, erms = cc.solve_pnp(cc.board_corners(board)[eids], epx, Ke, De)
+            row("external board PnP rms px (merged, proposed)", erms, f"<= {LIM['intr_rms_px']}", erms <= LIM["intr_rms_px"])
+            boards["T_external_board"] = M(Te)
+        else:
+            print(f"INFO  external camera: only {len(eids)} stable corners, no board pose")
     else:
         print("INFO  external camera: no board views or no intrinsics yet (world solve needs them)")
+    accepted = None
+    if fails and a.accept:
+        hard = [f for f in fails if "(proposed)" not in f]
+        if hard:
+            print(f"--accept ignored: {hard} are not proposed limits")
+        else:
+            accepted = {"reason": a.accept, "failed": list(fails), "board_spread_mm": round(res["board_spread_mm"], 2),
+                        "board_spread_deg": round(res["board_spread_deg"], 3), "loo_max_mm": res["loo_max_mm"], "at": cc.now()}
+            print(f"ACCEPTED by the operator despite {fails}: {a.accept}")
+            fails.clear()
     if not fails:
+        if accepted:
+            cal["cameras"][cam]["extrinsics"]["accepted"] = accepted
+        else:
+            cal["cameras"][cam]["extrinsics"].pop("accepted", None)
         boards[f"T_{a.arm}base_board"] = M(res["T_base_board"])
         boards[f"{a.arm}_wristcam_in_board"] = (cc.inv(B[0]))[:3, 3].tolist()
         cal["cameras"][cam]["extrinsics"].update(
