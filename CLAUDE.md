@@ -5,7 +5,8 @@
 
 - Rig calibration: `piper_rig/` (identical in both repos: change both, `diff -r` them). Runbook: `piper_rig/CALIBRATION_RUNBOOK.md`.
 - The user runs all `sudo` and hardware (arms, CAN, cameras) commands: give numbered steps (`operator-commands`), diagnose
-  only from pasted output. Never call `disable()` on a Piper. Every long script shows a live progress bar (`progress.py`).
+  only from pasted output. Exception (user, 2026-12-05): when the user explicitly asks Claude to run an arm command and
+  is at the physical stop (people behind a barrier), Claude may run it, time-capped (`timeout -s INT`), no `sudo`. Never call `disable()` on a Piper. Every long script shows a live progress bar (`progress.py`).
 - Before saying "done", a short `brutal-review` pass. At session end update `HANDOVER.md` and tick `TODO.md`.
 - Use this folder's `.venv` (`bash jetson/setup.sh`), not `../.venv`.
 - Do not loosen the safety limits in `rig.py` / `rig.json` (box, keep-apart, table heights, step size) without asking.
