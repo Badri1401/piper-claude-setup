@@ -296,7 +296,8 @@ def t_plan_client():
     def fake(cmd, stdin):
         seen.append((cmd, json.loads(stdin)["message"]["content"]))
         r = {"type": "result", "subtype": "success", "is_error": False, "session_id": f"sess{len(seen)}",
-             "total_cost_usd": 0.02, "structured_output": script[len(seen) - 1], "usage": {"input_tokens": 5}}
+             "total_cost_usd": 0.02 * len(seen), "structured_output": script[len(seen) - 1],   # cumulative
+             "usage": {"input_tokens": 5}}
         return NS(returncode=0, stdout=json.dumps(r) + "\n", stderr="")
     att, *_ = loop(None, client=claude_cli_client.Client("claude-opus-5-5", run=fake))
     assert att["end"] == "done" and [c["name"] for c in att["commands"]] == ["move_by", "done"], att

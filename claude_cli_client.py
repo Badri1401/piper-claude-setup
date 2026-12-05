@@ -9,8 +9,9 @@ Each create() runs one `claude -p` process:
   - the conversation lives in the CLI's own session files: the returned id is the session id, and the next turn
     runs --resume <id> --fork-session, so hedged duplicate calls each fork their own copy and never disturb each other;
   - tool results go back as text ("Result of your command <name>: {...}"), pictures as image blocks.
-Cost: the CLI reports total_cost_usd, the API-equivalent price of the call; on a plan nothing is billed per call,
-but the runner's $ cap still counts it (a usage brake). Plan rate limits apply instead.
+Cost: the CLI's total_cost_usd is the API-equivalent price of the whole SESSION so far (a resumed / forked session
+carries its parent's total: seen 2026-12-05, 17 calls rising 0.06 -> 1.26), so each call is charged the difference to
+its parent's total. On a plan nothing is billed per call; the runner's $ cap still counts it (a usage brake).
 
 Self-check (no network, no CLI): python claude_cli_client.py
 """
@@ -63,7 +64,7 @@ def to_content(inp):
     return res + parts
 
 
-def parse(result):
+def parse(result, base_cost=0.0):
     """The CLI's final `result` event -> (session_id, steps, usage)."""
     if result.get("is_error") or result.get("subtype") != "success":
         raise RuntimeError(f"claude CLI: {result.get('subtype')}: {str(result.get('result') or result.get('errors'))[:300]}")
@@ -81,13 +82,14 @@ def parse(result):
     u = result.get("usage") or {}
     i, cr, cc = (int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     usage = NS(total_input_tokens=i + cr + cc, total_cached_tokens=cr, total_output_tokens=int(u.get("output_tokens") or 0),
-               total_thought_tokens=0, cost_usd=float(result.get("total_cost_usd") or 0.0))
+               total_thought_tokens=0, cost_usd=max(0.0, float(result.get("total_cost_usd") or 0.0) - base_cost))
     return result["session_id"], steps, usage
 
 
 class Client:
     def __init__(self, model, run=None, timeout_s=900, claude="claude", batch=1):
         self.model, self.timeout_s, self.batch = model, timeout_s, batch
+        self.total = {}             # session id -> its cumulative total_cost_usd
         if run is None:
             exe = shutil.which(claude)
             if exe is None:
@@ -120,7 +122,8 @@ class Client:
                 result = d
         if result is None:
             raise RuntimeError(f"claude CLI exit {p.returncode}, no result: {(p.stderr or p.stdout or '')[-300:]}")
-        sid, steps, usage = parse(result)
+        sid, steps, usage = parse(result, self.total.get(previous_interaction_id, 0.0))
+        self.total[sid] = float(result.get("total_cost_usd") or 0.0)
         return NS(id=sid, steps=steps, usage=usage)
 
 
@@ -132,7 +135,7 @@ def demo():
     def fake(cmd, stdin):
         calls.append((cmd, json.loads(stdin)))
         out = {"type": "result", "subtype": "success", "is_error": False, "session_id": f"s{len(calls)}",
-               "total_cost_usd": 0.05, "structured_output": {"say": "go", "commands": [{"name": "move_by", "arguments": {"arm": "left"}}]},
+               "total_cost_usd": 0.05 * len(calls), "structured_output": {"say": "go", "commands": [{"name": "move_by", "arguments": {"arm": "left"}}]},
                "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 5,
                          "output_tokens": 7}}
         return NS(returncode=0, stdout='{"type":"system"}\n' + json.dumps(out) + "\n", stderr="")
@@ -149,7 +152,7 @@ def demo():
     cmd, msg = calls[1]
     assert cmd[cmd.index("--resume") + 1] == "s1" and "--fork-session" in cmd and cmd[cmd.index("--effort") + 1] == "max"
     assert msg["message"]["content"][0]["text"].startswith("Result of your command move_by:")
-    assert r2.id == "s2"
+    assert r2.id == "s2" and abs(r2.usage.cost_usd - 0.05) < 1e-12     # 0.10 cumulative - 0.05 parent
     bad = Client("m", run=lambda cmd, s: NS(returncode=1, stdout=json.dumps(
         {"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": "z"}), stderr=""))
     try:
